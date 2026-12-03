@@ -1,0 +1,17 @@
+{
+  "name": "MatheVisu – Geodreieck",
+  "short_name": "MatheVisu",
+  "description": "Digitales Geodreieck der Schülerfirma Dispektrum für Konstruktionen am Beamer",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "landscape",
+  "background_color": "#121316",
+  "theme_color": "#121316",
+  "lang": "de",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

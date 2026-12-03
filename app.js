@@ -1,0 +1,685 @@
+/* MatheVisu – digitales Geodreieck der Schülerfirma Dispektrum
+ * Weltkoordinaten in Millimetern. Das Geodreieck ist 16 cm lang wie ein echtes. */
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const app = $('app'), board = $('board'), ctx = board.getContext('2d'), cam = $('cam');
+const logoImg = new Image(); logoImg.src = 'logo.png';
+
+/* ---------- Zustand ---------- */
+const S = {
+  objs: [],                         // Konstruktion
+  geo: { x: 0, y: 0, deg: 0, on: true },
+  view: { k: 4, ox: 0, oy: 0 },     // Bildschirm = Welt * k + o
+  tool: 'line', color: 'ink', thick: false, measure: true,
+  bg: 'white', snap: true, labels: true, geoPdf: false,
+};
+const HYP = 80, APEX = 80;          // halbe Hypotenuse, Höhe (mm)
+const HANDLE_D = 13;                // Griff-Abstand über der Spitze (mm)
+const SNAP_PX = 16;
+
+/* ---------- Hilfen ---------- */
+const rad = () => -S.geo.deg * Math.PI / 180;
+const W = () => board.clientWidth, H = () => board.clientHeight;
+const toScreen = (p, v = S.view) => ({ x: p.x * v.k + v.ox, y: p.y * v.k + v.oy });
+const toWorld = (x, y) => ({ x: (x - S.view.ox) / S.view.k, y: (y - S.view.oy) / S.view.k });
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const fmtCm = (mm) => (Math.round(mm) / 10).toFixed(1).replace('.', ',') + ' cm';
+const fmtDeg = (d) => { const r = Math.round(d * 10) / 10; return (Math.abs(r - Math.round(r)) < 0.05 ? Math.round(r) : r.toFixed(1).replace('.', ',')) + '°'; };
+const norm360 = (d) => ((d % 360) + 360) % 360;
+function snapDeg(d) { const n15 = Math.round(d / 15) * 15; return norm360(Math.abs(d - n15) < 1.5 ? n15 : Math.round(d)); }
+function L2W(lx, ly) { const a = rad(), c = Math.cos(a), s = Math.sin(a); return { x: S.geo.x + lx * c - ly * s, y: S.geo.y + lx * s + ly * c }; }
+function W2L(p) { const a = rad(), c = Math.cos(a), s = Math.sin(a), dx = p.x - S.geo.x, dy = p.y - S.geo.y; return { x: dx * c + dy * s, y: -dx * s + dy * c }; }
+function inGeo(p) { if (!S.geo.on) return false; const l = W2L(p); return l.y <= 0.5 && Math.abs(l.x) <= HYP + l.y + 0.5; }
+function geoEdges() {
+  const A = L2W(-HYP, 0), B = L2W(HYP, 0), C = L2W(0, -APEX);
+  return [{ id: 'hyp', a: A, b: B, mm: true }, { id: 'l1', a: A, b: C }, { id: 'l2', a: B, b: C }];
+}
+function handlePos() { return L2W(0, -APEX - HANDLE_D); }
+function projParam(p, a, b) { const L = dist(a, b), ux = (b.x - a.x) / L, uy = (b.y - a.y) / L; return { t: (p.x - a.x) * ux + (p.y - a.y) * uy, L, ux, uy }; }
+function along(e, t) { const L = dist(e.a, e.b); return { x: e.a.x + (e.b.x - e.a.x) * t / L, y: e.a.y + (e.b.y - e.a.y) * t / L }; }
+function segDist(p, a, b) { const { t, L } = projParam(p, a, b); const tt = Math.max(0, Math.min(L, t)); return dist(p, along({ a, b }, tt)); }
+const inkColor = () => (S.bg === 'board' ? '#f4f4f4' : '#1a1a1a');
+const colorOf = (c) => (c === 'ink' ? inkColor() : c);
+
+/* Fangpunkte: Punkte, Streckenenden, Kreismittelpunkte, Winkelscheitel */
+function snapCandidates() {
+  const out = [];
+  for (const o of S.objs) {
+    if (o.t === 'pt') out.push({ p: o.p, pt: o });
+    else if (o.t === 'seg') out.push({ p: o.a }, { p: o.b });
+    else if (o.t === 'circ') out.push({ p: o.m });
+    else if (o.t === 'ang') out.push({ p: o.v });
+  }
+  return out;
+}
+function nearestPoint(w, px = SNAP_PX) {
+  let best = null, bd = px / S.view.k;
+  for (const c of snapCandidates()) { const d = dist(w, c.p); if (d < bd) { bd = d; best = c; } }
+  return best;
+}
+function nearEdge(w, px = SNAP_PX) {
+  if (!S.geo.on) return null; let best = null, bd = px / S.view.k;
+  for (const e of geoEdges()) { const d = segDist(w, e.a, e.b); if (d < bd) { bd = d; best = e; } }
+  return best;
+}
+/** Punkt fangen: vorhandener Punkt > Geodreieck-Kante (auf mm gerundet) > Strecke > frei */
+function snap(w, { segs = false } = {}) {
+  if (!S.snap) return { p: w };
+  const np = nearestPoint(w); if (np) return { p: { ...np.p }, pt: np.pt };
+  const e = nearEdge(w, 12);
+  if (e) { let { t, L } = projParam(w, e.a, e.b); t = Math.max(0, Math.min(L, e.mm ? Math.round(t) : t)); return { p: along(e, t), edge: e }; }
+  if (segs) {
+    let best = null, bd = 12 / S.view.k;
+    for (const o of S.objs) if (o.t === 'seg') { const d = segDist(w, o.a, o.b); if (d < bd) { bd = d; best = o; } }
+    if (best) { const { t, L } = projParam(w, best.a, best.b); return { p: along(best, Math.max(0, Math.min(L, t))) }; }
+  }
+  return { p: w };
+}
+function nextLabel() {
+  const used = new Set(S.objs.filter((o) => o.t === 'pt').map((o) => o.label));
+  for (let n = 0; ; n++) for (let i = 0; i < 26; i++) { const l = String.fromCharCode(65 + i) + (n ? n : ''); if (!used.has(l)) return l; }
+}
+
+/* ---------- Verlauf (Rückgängig) & Speichern ---------- */
+let hist = [], hidx = -1;
+function record() {
+  hist = hist.slice(0, hidx + 1); hist.push(JSON.stringify(S.objs)); if (hist.length > 200) hist.shift(); hidx = hist.length - 1;
+  updUndo(); persist();
+}
+function undo() { if (hidx > 0) { hidx--; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); draw(); } }
+function redo() { if (hidx < hist.length - 1) { hidx++; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); draw(); } }
+function updUndo() { $('btnUndo').disabled = hidx <= 0; $('btnRedo').disabled = hidx >= hist.length - 1; }
+const KEY = 'mathevisu.v1';
+function persist() {
+  try {
+    const { objs, geo, tool, color, thick, measure, bg, snap, labels, geoPdf } = S;
+    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf }));
+  } catch (e) { }
+}
+function restore() {
+  try { const o = JSON.parse(localStorage.getItem(KEY) || 'null'); if (o) Object.assign(S, o, { geo: { ...S.geo, ...(o.geo || {}) } }); } catch (e) { }
+}
+
+/* ---------- Zeichnen ---------- */
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  board.width = Math.round(W() * dpr); board.height = Math.round(H() * dpr);
+  draw();
+}
+let live = null;     // Vorschau beim Zeichnen
+let hoverEdge = null, rotating = false;
+
+function draw() {
+  const dpr = board.width / Math.max(1, W());
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera' });
+  const deg = norm360(Math.round(S.geo.deg));
+  $('geoAngle').textContent = deg + '°';
+}
+
+function render(c, w, h, v, o) {
+  if (o.clear !== false) c.clearRect(0, 0, w, h);
+  const px = o.px;
+  // Hintergrund
+  if (o.bgFill) {
+    c.fillStyle = S.bg === 'board' ? '#1f2b25' : '#ffffff'; c.fillRect(0, 0, w, h);
+    if (S.bg === 'grid') drawGrid(c, w, h, v, px);
+  }
+  // Objekte
+  for (const ob of S.objs) drawObj(c, ob, v, px);
+  if (o.live && live) drawLive(c, v, px);
+  if (o.geo) drawGeo(c, v, px, o.live);
+}
+
+function drawGrid(c, w, h, v, px) {
+  const step = 5 * v.k; if (step < 6) return;
+  const x0 = ((v.ox % step) + step) % step, y0 = ((v.oy % step) + step) % step;
+  c.lineWidth = 1 * px; c.strokeStyle = '#c9dcef';
+  c.beginPath();
+  for (let x = x0; x < w; x += step) { c.moveTo(Math.round(x) + 0.5, 0); c.lineTo(Math.round(x) + 0.5, h); }
+  for (let y = y0; y < h; y += step) { c.moveTo(0, Math.round(y) + 0.5); c.lineTo(w, Math.round(y) + 0.5); }
+  c.stroke();
+}
+
+function label(c, text, x, y, color, px, size = 16, align = 'center') {
+  c.font = `700 ${size * px}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+  c.textAlign = align; c.textBaseline = 'middle';
+  c.lineWidth = 4 * px; c.lineJoin = 'round';
+  c.strokeStyle = S.bg === 'board' ? 'rgba(31,43,37,.92)' : 'rgba(255,255,255,.92)';
+  c.strokeText(text, x, y); c.fillStyle = color; c.fillText(text, x, y);
+}
+const lw = (ob, px) => (ob.thick ? 6 : 3) * px;
+
+function drawSegLen(c, a, b, color, px, len) {
+  if (len < 1) return;
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+  let nx = -(b.y - a.y), ny = b.x - a.x; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+  if (ny > 0) { nx = -nx; ny = -ny; }
+  label(c, fmtCm(len), mx + nx * 16 * px, my + ny * 16 * px, color, px, 15);
+}
+
+function drawObj(c, ob, v, px) {
+  const col = colorOf(ob.c);
+  c.strokeStyle = col; c.fillStyle = col; c.lineCap = 'round'; c.lineJoin = 'round';
+  if (ob.t === 'seg') {
+    const a = toScreen(ob.a, v), b = toScreen(ob.b, v);
+    c.lineWidth = lw(ob, px); c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
+    if (S.measure) drawSegLen(c, a, b, col, px, dist(ob.a, ob.b));
+  } else if (ob.t === 'path') {
+    c.lineWidth = lw(ob, px); c.beginPath();
+    ob.pts.forEach((p, i) => { const s = toScreen(p, v); i ? c.lineTo(s.x, s.y) : c.moveTo(s.x, s.y); });
+    if (ob.pts.length === 1) { const s = toScreen(ob.pts[0], v); c.lineTo(s.x + 0.1, s.y); }
+    c.stroke();
+  } else if (ob.t === 'pt') {
+    const s = toScreen(ob.p, v), r = 6 * px;
+    c.lineWidth = 3 * px; c.beginPath(); c.moveTo(s.x - r, s.y - r); c.lineTo(s.x + r, s.y + r); c.moveTo(s.x + r, s.y - r); c.lineTo(s.x - r, s.y + r); c.stroke();
+    if (ob.label) label(c, ob.label, s.x + 12 * px, s.y - 14 * px, col, px, 20, 'left');
+  } else if (ob.t === 'circ') {
+    const m = toScreen(ob.m, v);
+    c.lineWidth = lw(ob, px); c.beginPath(); c.arc(m.x, m.y, ob.r * v.k, 0, Math.PI * 2); c.stroke();
+    c.beginPath(); c.arc(m.x, m.y, 2.5 * px, 0, Math.PI * 2); c.fill();
+    if (S.measure) label(c, 'r = ' + fmtCm(ob.r), m.x, m.y - 16 * px, col, px, 15);
+  } else if (ob.t === 'ang') {
+    drawAngle(c, ob.v, ob.a, ob.b, col, v, px);
+  }
+}
+
+function angleValue(vx, a, b) {
+  let d = Math.abs(Math.atan2(a.y - vx.y, a.x - vx.x) - Math.atan2(b.y - vx.y, b.x - vx.x)) * 180 / Math.PI;
+  return d > 180 ? 360 - d : d;
+}
+function drawAngle(c, vw, aw, bw, col, v, px) {
+  const vs = toScreen(vw, v), as = toScreen(aw, v), bs = toScreen(bw, v);
+  let t1 = Math.atan2(as.y - vs.y, as.x - vs.x), t2 = Math.atan2(bs.y - vs.y, bs.x - vs.x);
+  let d = t2 - t1; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+  const r = 34 * px, val = angleValue(vw, aw, bw);
+  c.save(); c.globalAlpha = 0.18; c.beginPath(); c.moveTo(vs.x, vs.y); c.arc(vs.x, vs.y, r, t1, t1 + d, d < 0); c.closePath(); c.fill(); c.restore();
+  c.lineWidth = 2.5 * px; c.beginPath();
+  if (Math.abs(val - 90) < 0.05) { // rechter Winkel: Viertelkreis mit Punkt
+    c.arc(vs.x, vs.y, r, t1, t1 + d, d < 0); c.stroke();
+    const mid = t1 + d / 2; c.beginPath(); c.arc(vs.x + Math.cos(mid) * r * 0.5, vs.y + Math.sin(mid) * r * 0.5, 2.5 * px, 0, Math.PI * 2); c.fill();
+  } else { c.arc(vs.x, vs.y, r, t1, t1 + d, d < 0); c.stroke(); }
+  // Schenkel andeuten, falls nicht gezeichnet
+  c.save(); c.setLineDash([5 * px, 5 * px]); c.lineWidth = 1.5 * px; c.globalAlpha = 0.6; c.beginPath();
+  c.moveTo(vs.x, vs.y); c.lineTo(as.x, as.y); c.moveTo(vs.x, vs.y); c.lineTo(bs.x, bs.y); c.stroke(); c.restore();
+  const mid = t1 + d / 2;
+  label(c, fmtDeg(val), vs.x + Math.cos(mid) * (r + 26 * px), vs.y + Math.sin(mid) * (r + 26 * px), col, px, 18);
+}
+
+function drawLive(c, v, px) {
+  const col = colorOf(S.color);
+  c.strokeStyle = col; c.fillStyle = col; c.lineCap = 'round';
+  if (live.t === 'seg' || live.t === 'path' || live.t === 'circ') drawObj(c, { ...live, c: S.color, thick: S.thick }, v, px);
+  if (live.t === 'seg') { const b = toScreen(live.b, v); label(c, fmtCm(dist(live.a, live.b)), b.x + 18, b.y - 22, col, px, 18, 'left'); }
+  if (live.t === 'circ') { const m = toScreen(live.m, v); c.save(); c.setLineDash([6, 6]); c.lineWidth = 2; c.beginPath(); c.moveTo(m.x, m.y); const e = toScreen(live.e, v); c.lineTo(e.x, e.y); c.stroke(); c.restore(); }
+  if (live.t === 'angpick') {
+    live.pts.forEach((p) => { const s = toScreen(p, v); c.beginPath(); c.arc(s.x, s.y, 7, 0, Math.PI * 2); c.fillStyle = '#F8B933'; c.fill(); });
+    if (live.pts.length >= 2) { const a = toScreen(live.pts[0], v), b = toScreen(live.pts[1], v); c.strokeStyle = '#F8B933'; c.lineWidth = 2; c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); }
+  }
+  if (live.snapAt) { const s = toScreen(live.snapAt, v); c.strokeStyle = '#3786D4'; c.lineWidth = 2; c.beginPath(); c.arc(s.x, s.y, 10, 0, Math.PI * 2); c.stroke(); }
+}
+
+/* Das Geodreieck */
+function drawGeo(c, v, px, interactive) {
+  const k = v.k, a = rad();
+  const o = toScreen({ x: S.geo.x, y: S.geo.y }, v);
+  c.save(); c.translate(o.x, o.y); c.rotate(a); c.scale(k, k);
+  const u = px / k;   // 1 Bildschirm-Pixel in mm
+  // Körper
+  c.beginPath(); c.moveTo(-HYP, 0); c.lineTo(HYP, 0); c.lineTo(0, -APEX); c.closePath();
+  c.save(); c.shadowColor = 'rgba(0,0,0,.25)'; c.shadowBlur = 14 * px; c.shadowOffsetY = 4 * px;
+  c.fillStyle = 'rgba(226,240,255,.62)'; c.fill(); c.restore();
+  c.lineWidth = 1.6 * u; c.strokeStyle = 'rgba(29,53,87,.9)'; c.stroke();
+  c.save(); c.clip();
+  // Rand innen etwas kräftiger
+  c.lineWidth = 3 * u; c.strokeStyle = 'rgba(55,134,212,.25)'; c.stroke();
+  const ink = '#14304f';
+  c.strokeStyle = ink; c.fillStyle = ink;
+  // Hilfslinien parallel zur Hypotenuse
+  c.lineWidth = 0.8 * u; c.globalAlpha = 0.35;
+  for (let y = 10; y <= 40; y += 10) { c.beginPath(); c.moveTo(-HYP + y + 2, -y); c.lineTo(-52 + y * 0.2, -y); c.moveTo(52 - y * 0.2, -y); c.lineTo(HYP - y - 2, -y); c.stroke(); }
+  c.globalAlpha = 1;
+  // Mittellinie zur Spitze
+  c.lineWidth = 0.9 * u; c.beginPath(); c.moveTo(0, -3); c.lineTo(0, -APEX); c.stroke();
+  // mm-Skala auf der Hypotenuse
+  const showMm = k * 1 >= 3.2 * px;
+  for (let i = -70; i <= 70; i++) {
+    const big = i % 10 === 0, mid = i % 5 === 0;
+    if (!big && !mid && !showMm) continue;
+    const len = big ? 5 : mid ? 3.4 : 2.1;
+    c.lineWidth = (big ? 1.4 : 0.9) * u; c.beginPath(); c.moveTo(i, 0); c.lineTo(i, -len); c.stroke();
+  }
+  c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  const fs = Math.max(3.6, 13 * u);
+  c.font = `700 ${fs}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+  for (let i = -7; i <= 7; i++) c.fillText(String(Math.abs(i)), i * 10, -5.8 - 0.6);
+  // Winkelskala an den Katheten (wie beim echten Geodreieck): Strahl vom Nullpunkt bis zur Kante
+  const edgeR = (cx, cy) => APEX / (Math.abs(cx) - cy);
+  const showDeg = k * 60 * Math.PI / 180 >= 2.6 * px;
+  for (let d = 0; d <= 180; d++) {
+    const ten = d % 10 === 0, five = d % 5 === 0;
+    if (!five && !showDeg) continue;
+    const t = Math.PI + d * Math.PI / 180, cx = Math.cos(t), cy = Math.sin(t), re = edgeR(cx, cy);
+    const r0 = re - (ten ? 5 : five ? 3.4 : 2);
+    c.lineWidth = (ten ? 1.1 : 0.7) * u;
+    c.beginPath(); c.moveTo(cx * r0, cy * r0); c.lineTo(cx * re, cy * re); c.stroke();
+  }
+  const fs2 = Math.max(2.8, 11 * u);
+  c.font = `600 ${fs2}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`; c.textBaseline = 'middle';
+  for (let d = 10; d <= 170; d += 10) {
+    const t = Math.PI + d * Math.PI / 180, cx = Math.cos(t), cy = Math.sin(t), re = edgeR(cx, cy);
+    c.fillStyle = ink; c.fillText(String(180 - d), cx * (re - 8), cy * (re - 8));          // außen: 0° rechts
+    c.fillStyle = '#b3261e'; c.fillText(String(d), cx * (re - 14.5), cy * (re - 14.5));   // innen: 0° links
+  }
+  // feiner Halbkreis als Orientierung
+  c.globalAlpha = 0.35; c.lineWidth = 0.8 * u; c.beginPath(); c.arc(0, 0, 40, Math.PI, 2 * Math.PI); c.stroke(); c.globalAlpha = 1;
+  c.fillStyle = ink;
+  // Logo und Name
+  if (logoImg.complete && logoImg.naturalWidth) { c.globalAlpha = 0.92; c.drawImage(logoImg, -7, -27, 14, 14); c.globalAlpha = 1; }
+  c.restore();
+  // Nullpunkt
+  c.lineWidth = 1.2 * u; c.strokeStyle = '#b3261e';
+  c.beginPath(); c.arc(0, 0, 1.6, Math.PI, 2 * Math.PI); c.stroke();
+  c.beginPath(); c.moveTo(0, 0); c.lineTo(0, -3); c.stroke();
+  // hervorgehobene Kante
+  if (interactive && hoverEdge) {
+    const e = hoverEdge.id, pts = { hyp: [[-HYP, 0], [HYP, 0]], l1: [[-HYP, 0], [0, -APEX]], l2: [[HYP, 0], [0, -APEX]] }[e];
+    c.lineWidth = 5 * u; c.strokeStyle = 'rgba(248,185,51,.9)'; c.beginPath(); c.moveTo(...pts[0]); c.lineTo(...pts[1]); c.stroke();
+  }
+  // Drehgriff
+  if (interactive) {
+    const hr = Math.max(6, 22 * u);
+    c.lineWidth = 1.2 * u; c.strokeStyle = 'rgba(29,53,87,.6)';
+    c.beginPath(); c.moveTo(0, -APEX); c.lineTo(0, -APEX - HANDLE_D + hr); c.stroke();
+    c.beginPath(); c.arc(0, -APEX - HANDLE_D, hr, 0, Math.PI * 2);
+    c.fillStyle = rotating ? '#F8B933' : 'rgba(18,19,22,.85)'; c.fill();
+    c.strokeStyle = '#F8B933'; c.lineWidth = 2 * u; c.stroke();
+    c.save(); c.translate(0, -APEX - HANDLE_D); c.rotate(-a);
+    c.strokeStyle = rotating ? '#1a1a1a' : '#fff'; c.lineWidth = 2.2 * u; c.beginPath(); c.arc(0, 0, hr * 0.5, -Math.PI * 0.9, Math.PI * 0.5); c.stroke();
+    c.fillStyle = c.strokeStyle; c.beginPath(); const ex = Math.cos(Math.PI * 0.5) * hr * 0.5, ey = Math.sin(Math.PI * 0.5) * hr * 0.5;
+    c.moveTo(ex - 3.5 * u, ey - 2 * u); c.lineTo(ex + 3 * u, ey + 3.5 * u); c.lineTo(ex - 4 * u, ey + 4 * u); c.closePath(); c.fill();
+    c.restore();
+  }
+  c.restore();
+  if (interactive && rotating) {
+    const h = toScreen(handlePos(), v);
+    label(c, norm360(Math.round(S.geo.deg)) + '°', h.x, h.y - 46, '#b3261e', px, 26);
+  }
+}
+
+/* ---------- Eingabe ---------- */
+const ptrs = new Map();
+let act = null;     // laufende Aktion
+function screenPt(e) { const r = board.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+function onHandle(w) { const hr = Math.max(6 * S.view.k, 22); return S.geo.on && dist(w, handlePos()) * S.view.k < hr + 8; }
+
+board.addEventListener('pointerdown', (e) => {
+  board.setPointerCapture(e.pointerId);
+  const sp = screenPt(e); ptrs.set(e.pointerId, sp);
+  closeMenu();
+  if (ptrs.size === 2) { startTwo(); return; }
+  if (ptrs.size > 2) return;
+  const w = toWorld(sp.x, sp.y);
+  if (onHandle(w)) { act = { kind: 'rot', deg0: S.geo.deg, th0: Math.atan2(sp.y - toScreen(S.geo).y, sp.x - toScreen(S.geo).x) }; rotating = true; draw(); return; }
+  const tool = S.tool;
+  if (tool === 'line' && S.geo.on) {
+    const edge = nearEdge(w, 22);
+    if (edge && S.snap) { startEdgeLine(edge, w); return; }
+  }
+  if (tool === 'circle') { startCircle(w); return; }
+  if (inGeo(w) && tool !== 'erase') {
+    act = { kind: 'geo', p0: sp, g0: { x: S.geo.x, y: S.geo.y }, tapTool: ['point', 'angle'].includes(tool) ? tool : null, w, moved: false };
+    return;
+  }
+  if (tool === 'move') { act = { kind: 'pan', p0: sp, o0: { x: S.view.ox, y: S.view.oy } }; return; }
+  if (tool === 'line') { const s = snap(w); act = { kind: 'line' }; live = { t: 'seg', a: s.p, b: s.p, snapAt: s.pt || s.edge ? s.p : null }; draw(); return; }
+  if (tool === 'pen') { act = { kind: 'pen' }; live = { t: 'path', pts: [w] }; draw(); return; }
+  if (tool === 'erase') { act = { kind: 'erase', changed: eraseAt(w) }; draw(); return; }
+  if (tool === 'point' || tool === 'angle') { act = { kind: 'tap', tool, w }; return; }
+});
+
+board.addEventListener('pointermove', (e) => {
+  const sp = screenPt(e);
+  if (!ptrs.has(e.pointerId)) { hover(sp, e.pointerType); return; }
+  ptrs.set(e.pointerId, sp);
+  if (!act) return;
+  if (act.kind === 'two') { moveTwo(); return; }
+  const w = toWorld(sp.x, sp.y);
+  switch (act.kind) {
+    case 'rot': {
+      const g = toScreen(S.geo); const th = Math.atan2(sp.y - g.y, sp.x - g.x);
+      let d = th - act.th0; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+      S.geo.deg = snapDeg(act.deg0 - d * 180 / Math.PI); draw(); break;
+    }
+    case 'geo': {
+      if (!act.moved && Math.hypot(sp.x - act.p0.x, sp.y - act.p0.y) < 8) return;
+      act.moved = true;
+      S.geo.x = act.g0.x + (sp.x - act.p0.x) / S.view.k; S.geo.y = act.g0.y + (sp.y - act.p0.y) / S.view.k; draw(); break;
+    }
+    case 'pan': S.view.ox = act.o0.x + sp.x - act.p0.x; S.view.oy = act.o0.y + sp.y - act.p0.y; draw(); break;
+    case 'edge': moveEdgeLine(w); break;
+    case 'line': { const s = snap(w); live.b = s.p; live.snapAt = s.pt || s.edge ? s.p : null; draw(); break; }
+    case 'pen': { const last = live.pts[live.pts.length - 1]; if (dist(last, w) * S.view.k > 1.5) { live.pts.push(w); draw(); } break; }
+    case 'circle': moveCircle(w); break;
+    case 'erase': if (eraseAt(w)) { act.changed = true; draw(); } break;
+  }
+});
+
+function endPtr(e) {
+  if (!ptrs.has(e.pointerId)) return;
+  ptrs.delete(e.pointerId);
+  if (act && act.kind === 'two') { if (ptrs.size === 0) { act = null; persist(); } return; }
+  if (!act) return;
+  const a = act; act = null;
+  switch (a.kind) {
+    case 'rot': rotating = false; persist(); draw(); break;
+    case 'geo': if (!a.moved && a.tapTool) tapAction(a.tapTool, a.w); else persist(); break;
+    case 'pan': persist(); break;
+    case 'edge': case 'line':
+      if (live && dist(live.a, live.b) >= 1) { S.objs.push({ t: 'seg', a: live.a, b: live.b, c: S.color, thick: S.thick }); record(); }
+      live = null; draw(); break;
+    case 'pen': if (live) { S.objs.push({ t: 'path', pts: simplify(live.pts), c: S.color, thick: S.thick }); record(); } live = null; draw(); break;
+    case 'circle': if (live && live.r >= 1) { S.objs.push({ t: 'circ', m: live.m, r: live.r, c: S.color, thick: S.thick }); record(); } live = null; draw(); break;
+    case 'erase': if (a.changed) record(); break;
+    case 'tap': tapAction(a.tool, a.w); break;
+  }
+}
+board.addEventListener('pointerup', endPtr);
+board.addEventListener('pointercancel', (e) => { live = null; act = null; rotating = false; ptrs.delete(e.pointerId); draw(); });
+
+function hover(sp, type) {
+  if (type !== 'mouse') return;
+  const w = toWorld(sp.x, sp.y);
+  const he = S.tool === 'line' && S.snap ? nearEdge(w, 22) : null;
+  const cursor = onHandle(w) ? 'grab' : he ? 'crosshair' : inGeo(w) ? 'move' : S.tool === 'move' ? 'grab' : 'crosshair';
+  board.style.cursor = cursor;
+  if (he !== hoverEdge) { hoverEdge = he; draw(); }
+}
+
+/* Linie am Geodreieck: rastet auf der Kante ein, Länge auf ganze mm */
+function startEdgeLine(edge, w) {
+  const e = { a: { ...edge.a }, b: { ...edge.b }, mm: edge.mm, id: edge.id };
+  let { t, L } = projParam(w, e.a, e.b);
+  const np = nearestPoint(w, 22);
+  if (np && segDist(np.p, e.a, e.b) * S.view.k < 6) t = projParam(np.p, e.a, e.b).t;
+  else if (e.mm) t = Math.round(t);
+  t = Math.max(0, Math.min(L, t));
+  act = { kind: 'edge', e, t0: t, L }; hoverEdge = edge;
+  live = { t: 'seg', a: along(e, t), b: along(e, t), snapAt: null }; draw();
+}
+function moveEdgeLine(w) {
+  const { e, t0, L } = act;
+  let t = projParam(w, e.a, e.b).t;
+  const np = nearestPoint(w, 18);
+  if (np && segDist(np.p, e.a, e.b) * S.view.k < 6) t = projParam(np.p, e.a, e.b).t;
+  else t = t0 + Math.round(t - t0);
+  t = Math.max(0, Math.min(L, t));
+  live.b = along(e, t); live.snapAt = np ? live.b : null; draw();
+}
+/* Zirkel */
+function startCircle(w) { const s = snap(w); act = { kind: 'circle' }; live = { t: 'circ', m: s.p, r: 0, e: s.p, snapAt: s.pt ? s.p : null }; draw(); }
+function moveCircle(w) {
+  const np = nearestPoint(w);
+  let r = np ? dist(live.m, np.p) : Math.round(dist(live.m, w));
+  live.r = r; const d = dist(live.m, w) || 1;
+  live.e = np ? np.p : { x: live.m.x + (w.x - live.m.x) * r / d, y: live.m.y + (w.y - live.m.y) * r / d };
+  live.snapAt = np ? np.p : null; draw();
+  hint(`Radius: ${fmtCm(r)}`);
+}
+/* Punkt und Winkel per Tippen */
+function tapAction(tool, w) {
+  if (tool === 'point') {
+    const s = snap(w, { segs: true });
+    if (s.pt) { toast(`Punkt ${s.pt.label || ''} gibt es schon`); return; }
+    S.objs.push({ t: 'pt', p: s.p, label: S.labels ? nextLabel() : '', c: S.color }); record(); draw();
+  } else if (tool === 'angle') {
+    const s = snap(w, { segs: true });
+    if (!live || live.t !== 'angpick') live = { t: 'angpick', pts: [] };
+    live.pts.push(s.p);
+    if (live.pts.length === 3) {
+      const [v, a, b] = live.pts; live = null;
+      if (dist(v, a) > 0.5 && dist(v, b) > 0.5) { S.objs.push({ t: 'ang', v, a, b, c: S.color }); record(); toast('Winkel: ' + fmtDeg(angleValue(v, a, b))); }
+    }
+    angleHint(); draw();
+  }
+}
+function angleHint() {
+  if (S.tool !== 'angle') return;
+  const n = live && live.t === 'angpick' ? live.pts.length : 0;
+  hint(['Tippe auf den Scheitelpunkt des Winkels', 'Tippe auf einen Punkt des ersten Schenkels', 'Tippe auf einen Punkt des zweiten Schenkels'][n], true);
+}
+/* Radierer */
+function eraseAt(w) {
+  const tol = 14 / S.view.k; const before = S.objs.length;
+  S.objs = S.objs.filter((o) => {
+    if (o.t === 'pt') return dist(o.p, w) > tol;
+    if (o.t === 'seg') return segDist(w, o.a, o.b) > tol;
+    if (o.t === 'circ') return Math.abs(dist(o.m, w) - o.r) > tol && dist(o.m, w) > tol;
+    if (o.t === 'path') { for (let i = 1; i < o.pts.length; i++) if (segDist(w, o.pts[i - 1], o.pts[i]) <= tol) return false; return !(o.pts.length === 1 && dist(o.pts[0], w) <= tol); }
+    if (o.t === 'ang') return dist(o.v, w) > 40 / S.view.k;
+    return true;
+  });
+  return S.objs.length !== before;
+}
+function simplify(pts) { // Punkte ausdünnen
+  if (pts.length < 3) return pts; const out = [pts[0]]; const tol = 0.25;
+  for (let i = 1; i < pts.length - 1; i++) if (dist(out[out.length - 1], pts[i]) > tol) out.push(pts[i]);
+  out.push(pts[pts.length - 1]); return out.map((p) => ({ x: +p.x.toFixed(2), y: +p.y.toFixed(2) }));
+}
+
+/* Zwei Finger: auf dem Geodreieck drehen+verschieben, sonst Ansicht zoomen/verschieben */
+function twoState() { const [a, b] = [...ptrs.values()]; return { m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, d: Math.hypot(a.x - b.x, a.y - b.y) || 1, th: Math.atan2(b.y - a.y, b.x - a.x) }; }
+function startTwo() {
+  const onGeo = act && (act.kind === 'geo' || act.kind === 'rot') || (() => { const [a, b] = [...ptrs.values()]; return inGeo(toWorld(a.x, a.y)) && inGeo(toWorld(b.x, b.y)); })();
+  if (act && act.kind === 'geo') { S.geo.x = act.g0.x; S.geo.y = act.g0.y; }
+  live = null; rotating = !!onGeo;
+  const st = twoState();
+  act = { kind: 'two', geo: !!onGeo, st, view0: { ...S.view }, g0: { ...S.geo }, pivot0: toWorld(st.m.x, st.m.y) };
+  draw();
+}
+function moveTwo() {
+  const st = twoState(), a = act;
+  if (a.geo) {
+    let dth = st.th - a.st.th; while (dth > Math.PI) dth -= 2 * Math.PI; while (dth < -Math.PI) dth += 2 * Math.PI;
+    const deg = snapDeg(a.g0.deg - dth * 180 / Math.PI);
+    let delta = deg - a.g0.deg; delta = ((delta + 540) % 360) - 180;
+    const phi = -delta * Math.PI / 180, c = Math.cos(phi), s = Math.sin(phi);
+    const rx = a.g0.x - a.pivot0.x, ry = a.g0.y - a.pivot0.y;
+    S.geo.deg = deg;
+    S.geo.x = a.pivot0.x + rx * c - ry * s + (st.m.x - a.st.m.x) / S.view.k;
+    S.geo.y = a.pivot0.y + rx * s + ry * c + (st.m.y - a.st.m.y) / S.view.k;
+  } else {
+    const k = Math.max(0.6, Math.min(40, a.view0.k * st.d / a.st.d));
+    S.view.k = k; S.view.ox = st.m.x - a.pivot0.x * k; S.view.oy = st.m.y - a.pivot0.y * k;
+  }
+  draw();
+}
+board.addEventListener('pointerup', () => { if (ptrs.size === 0) rotating = false; });
+board.addEventListener('wheel', (e) => {
+  e.preventDefault(); const sp = screenPt(e), w = toWorld(sp.x, sp.y);
+  if (inGeo(w) && !e.ctrlKey) { S.geo.deg = norm360(Math.round(S.geo.deg) + (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 15 : 1)); draw(); persist(); return; }
+  const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)); zoomAt(sp, f);
+}, { passive: false });
+function zoomAt(sp, f) {
+  const w = toWorld(sp.x, sp.y); const k = Math.max(0.6, Math.min(40, S.view.k * f));
+  S.view.k = k; S.view.ox = sp.x - w.x * k; S.view.oy = sp.y - w.y * k; draw(); persist();
+}
+
+/* ---------- Ansicht einpassen ---------- */
+function fitView() {
+  const k = Math.min(W() * 0.55 / (2 * HYP), (H() - 200) * 0.75 / (APEX + HANDLE_D + 10));
+  S.view.k = Math.max(1, k); S.view.ox = W() / 2; S.view.oy = H() / 2 + (APEX * S.view.k) / 2;
+  S.geo.x = 0; S.geo.y = 0;
+}
+function centerGeo() { const c = toWorld(W() / 2, H() / 2 + APEX * S.view.k / 2); S.geo.x = c.x; S.geo.y = c.y; draw(); persist(); }
+
+/* ---------- Export ---------- */
+function stamp() { const t = new Date(), z = (n) => String(n).padStart(2, '0'); return `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}_${z(t.getHours())}-${z(t.getMinutes())}`; }
+function renderExport() {
+  const sc = 2, w = W(), h = H();
+  const c = document.createElement('canvas'); c.width = w * sc; c.height = h * sc;
+  const x = c.getContext('2d'); x.scale(sc, sc);
+  x.fillStyle = S.bg === 'board' ? '#1f2b25' : '#fff'; x.fillRect(0, 0, w, h);
+  if (S.bg === 'camera' && cam.videoWidth) {
+    const s = Math.min(w / cam.videoWidth, h / cam.videoHeight), dw = cam.videoWidth * s, dh = cam.videoHeight * s;
+    x.drawImage(cam, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  }
+  if (S.bg === 'grid') drawGrid(x, w, h, S.view, 1);
+  const savedHover = hoverEdge, savedRot = rotating; hoverEdge = null; rotating = false;
+  render(x, w, h, S.view, { geo: S.geo.on && S.geoPdf, live: false, px: 1, bgFill: false, clear: false });
+  hoverEdge = savedHover; rotating = savedRot;
+  // Fußzeile mit Logo
+  const fc = S.bg === 'board' ? '#cfd3d8' : '#6d7178';
+  x.font = '600 12px system-ui, -apple-system, Segoe UI, Roboto, sans-serif'; x.fillStyle = fc; x.textAlign = 'left'; x.textBaseline = 'bottom';
+  const d = new Date();
+  x.fillText(`MatheVisu · Schülerfirma Dispektrum · ${d.toLocaleDateString('de-DE')} ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}`, 14, h - 10);
+  if (logoImg.complete) x.drawImage(logoImg, w - 54, h - 54, 42, 42);
+  return c;
+}
+async function saveBlob(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] }) && /iPad|iPhone|Android|Macintosh/i.test(navigator.userAgent) && 'ontouchend' in document) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+async function exportPdf() {
+  const c = renderExport();
+  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+  const jpeg = new Uint8Array(await blob.arrayBuffer());
+  const pdf = MiniPDF.fromJpeg(jpeg, c.width, c.height, { landscape: c.width >= c.height, title: 'MatheVisu Konstruktion ' + stamp() });
+  await saveBlob(pdf, `MatheVisu_${stamp()}.pdf`); toast('PDF erstellt');
+}
+async function exportPng() { const c = renderExport(); const blob = await new Promise((r) => c.toBlob(r, 'image/png')); await saveBlob(blob, `MatheVisu_${stamp()}.png`); }
+function saveFile() {
+  const data = JSON.stringify({ app: 'MatheVisu', version: 1, objs: S.objs, geo: S.geo, view: S.view, bg: S.bg === 'camera' ? 'white' : S.bg }, null, 1);
+  saveBlob(new Blob([data], { type: 'application/json' }), `MatheVisu_${stamp()}.mathevisu`);
+}
+function openFile(f) {
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const o = JSON.parse(r.result); if (o.app !== 'MatheVisu' || !Array.isArray(o.objs)) throw 0;
+      S.objs = o.objs; if (o.geo) S.geo = { ...S.geo, ...o.geo }; if (o.view) S.view = o.view; if (o.bg) setBg(o.bg);
+      record(); draw(); toast('Konstruktion geöffnet'); closeMenu();
+    } catch (e) { toast('Diese Datei ist keine MatheVisu-Konstruktion'); }
+  };
+  r.readAsText(f);
+}
+
+/* ---------- Hintergrund & Kamera ---------- */
+async function setBg(bg) {
+  S.bg = bg; document.body.classList.toggle('dark', bg === 'board');
+  document.querySelectorAll('#bgSeg button').forEach((b) => b.classList.toggle('on', b.dataset.bg === bg));
+  app.style.background = bg === 'camera' ? '#000' : '';
+  if (bg === 'camera') {
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+      cam.srcObject = st; cam.hidden = false; await cam.play().catch(() => { });
+    } catch (e) { toast('Kamera nicht verfügbar'); setBg('white'); return; }
+  } else if (cam.srcObject) { cam.srcObject.getTracks().forEach((t) => t.stop()); cam.srcObject = null; cam.hidden = true; }
+  persist(); draw();
+}
+
+/* ---------- Oberfläche ---------- */
+let toastT, hintT;
+function toast(m) { const t = $('toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2000); }
+function hint(m, sticky) { const h = $('hint'); h.textContent = m; h.hidden = false; clearTimeout(hintT); if (!sticky) hintT = setTimeout(() => (h.hidden = true), 1600); }
+const toolHints = {
+  move: 'Ziehen verschiebt die Ansicht, zwei Finger zoomen',
+  line: 'Am Rand des Geodreiecks entlangziehen – oder frei von Punkt zu Punkt',
+  pen: 'Freihand zeichnen',
+  point: 'Tippen setzt einen Punkt – rastet an Linien, Punkten und der mm-Skala ein',
+  circle: 'Mittelpunkt antippen und auf den Radius ziehen',
+  erase: 'Über Linien, Punkte oder Kreise wischen, um sie zu löschen',
+};
+function setTool(t) {
+  S.tool = t; live = null;
+  document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
+  if (t === 'angle') angleHint(); else hint(toolHints[t]);
+  persist(); draw();
+}
+function setColor(c) { S.color = c; document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === c)); persist(); }
+function setThick(v) { S.thick = v; $('btnWidth').textContent = v ? '━━' : '━'; $('btnWidth').classList.toggle('on', v); persist(); }
+function setMeasure(v) { S.measure = v; $('btnMeasure').classList.toggle('on', v); persist(); draw(); }
+function setGeoOn(v) { S.geo.on = v; $('geoToggle').classList.toggle('on', v); persist(); draw(); }
+function rotateGeo(d) { S.geo.deg = norm360(Math.round(S.geo.deg) + d); persist(); draw(); }
+function closeMenu() { $('menu').hidden = true; }
+function presenting(on) { app.classList.toggle('presenting', on); $('exitPresent').hidden = !on; closeMenu(); }
+function isInstalledApp() { return navigator.standalone === true || matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches; }
+function canFullscreen() { const el = document.documentElement; return !!(el.requestFullscreen || el.webkitRequestFullscreen) && (document.fullscreenEnabled || document.webkitFullscreenEnabled); }
+async function toggleFullscreen() {
+  const d = document, el = d.documentElement;
+  try {
+    if (d.fullscreenElement || d.webkitFullscreenElement) await (d.exitFullscreen ? d.exitFullscreen() : d.webkitExitFullscreen());
+    else await (el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen());
+  } catch (e) { toast('Vollbild ist hier nicht möglich'); }
+}
+
+document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+document.querySelectorAll('.sw').forEach((b) => b.addEventListener('click', () => setColor(b.dataset.c)));
+document.querySelectorAll('[data-rot]').forEach((b) => b.addEventListener('click', () => rotateGeo(+b.dataset.rot)));
+document.querySelectorAll('#bgSeg button').forEach((b) => b.addEventListener('click', () => setBg(b.dataset.bg)));
+$('btnWidth').onclick = () => setThick(!S.thick);
+$('btnMeasure').onclick = () => setMeasure(!S.measure);
+$('geoToggle').onclick = () => setGeoOn(!S.geo.on);
+$('geoZero').onclick = () => { S.geo.deg = 0; persist(); draw(); };
+$('geoCenter').onclick = () => { if (!S.geo.on) setGeoOn(true); centerGeo(); };
+$('btnUndo').onclick = undo; $('btnRedo').onclick = redo;
+$('btnPdf').onclick = exportPdf; $('btnPng').onclick = exportPng; $('btnSave').onclick = saveFile;
+$('btnOpen').onclick = () => $('fileOpen').click();
+$('fileOpen').onchange = (e) => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; };
+$('btnNew').onclick = () => { if (S.objs.length && !confirm('Die ganze Konstruktion löschen?')) return; S.objs = []; record(); draw(); closeMenu(); };
+$('btnMenu').onclick = () => { $('menu').hidden = !$('menu').hidden; };
+document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeMenu));
+$('optGeoPdf').onchange = (e) => { S.geoPdf = e.target.checked; persist(); };
+$('optSnap').onchange = (e) => { S.snap = e.target.checked; persist(); };
+$('optLabels').onchange = (e) => { S.labels = e.target.checked; persist(); };
+$('btnPresent').onclick = () => presenting(true);
+$('exitPresent').onclick = () => presenting(false);
+$('btnFull').onclick = toggleFullscreen;
+
+document.addEventListener('keydown', (e) => {
+  if (app.hidden || e.target.matches('input,select,textarea')) return;
+  const k = e.key, ctrl = e.ctrlKey || e.metaKey; let used = true;
+  if (ctrl && (k === 'z' || k === 'Z')) e.shiftKey ? redo() : undo();
+  else if (ctrl && (k === 'y' || k === 'Y')) redo();
+  else if (ctrl) used = false;
+  else if (k === 'v' || k === 'V') setTool('move');
+  else if (k === 'l' || k === 'L') setTool('line');
+  else if (k === 's' || k === 'S') setTool('pen');
+  else if (k === 'p' || k === 'P') setTool('point');
+  else if (k === 'k' || k === 'K') setTool('circle');
+  else if (k === 'w' || k === 'W') setTool('angle');
+  else if (k === 'r' || k === 'R') setTool('erase');
+  else if (k === 'g' || k === 'G') setGeoOn(!S.geo.on);
+  else if (k === 'm' || k === 'M') setMeasure(!S.measure);
+  else if (k === 'q' || k === 'Q') rotateGeo(e.shiftKey ? 15 : 1);
+  else if (k === 'e' || k === 'E') rotateGeo(e.shiftKey ? -15 : -1);
+  else if (k.startsWith('Arrow')) { const st = e.shiftKey ? 10 : 1; if (k === 'ArrowLeft') S.geo.x -= st; if (k === 'ArrowRight') S.geo.x += st; if (k === 'ArrowUp') S.geo.y -= st; if (k === 'ArrowDown') S.geo.y += st; persist(); draw(); }
+  else if (k === 'Escape') { live = null; closeMenu(); presenting(false); draw(); }
+  else used = false;
+  if (used) e.preventDefault();
+});
+
+/* ---------- Start ---------- */
+$('btnStart').addEventListener('click', () => {
+  $('splash').hidden = true; app.hidden = false;
+  const fresh = FRESH;
+  resize(); if (fresh || !S.view.k || !S.view.ox) { fitView(); } draw();
+  if (!fresh && S.objs.length) toast('Letzte Konstruktion wiederhergestellt');
+  if (!isInstalledApp() && canFullscreen() && matchMedia('(pointer: coarse)').matches) toggleFullscreen();
+});
+let FRESH = true; try { FRESH = !localStorage.getItem(KEY); } catch (e) { }
+try { restore(); } catch (e) { }
+setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thick); setMeasure(S.measure); setGeoOn(S.geo.on);
+$('optGeoPdf').checked = S.geoPdf; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
+setBg(S.bg === 'camera' ? 'white' : S.bg);
+hist = [JSON.stringify(S.objs)]; hidx = 0; updUndo();
+$('hint').hidden = true;
+if (!canFullscreen() || isInstalledApp()) $('btnFull').hidden = true;
+window.addEventListener('resize', () => { if (!app.hidden) resize(); });
+logoImg.onload = () => { if (!app.hidden) draw(); };
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
