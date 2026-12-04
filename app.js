@@ -11,7 +11,7 @@ const S = {
   objs: [],                         // Konstruktion
   geo: { x: 0, y: 0, deg: 0, on: true },
   view: { k: 4, ox: 0, oy: 0 },     // Bildschirm = Welt * k + o
-  tool: 'line', color: 'ink', thick: false, measure: true,
+  tool: 'line', color: 'ink', thick: false, dash: 0, measure: true,
   bg: 'white', snap: true, labels: true, geoPdf: false,
   frame: null,                      // Druckbereich in Weltkoordinaten {x,y,w,h}
   sel: -1, copyTransparent: true,
@@ -88,16 +88,16 @@ function nextLabel() {
 let hist = [], hidx = -1;
 function record() {
   hist = hist.slice(0, hidx + 1); hist.push(JSON.stringify(S.objs)); if (hist.length > 200) hist.shift(); hidx = hist.length - 1;
-  updUndo(); persist();
+  updUndo(); persist(); renderDesc();
 }
-function undo() { S.sel = -1; if (hidx > 0) { hidx--; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); draw(); } }
-function redo() { S.sel = -1; if (hidx < hist.length - 1) { hidx++; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); draw(); } }
+function undo() { S.sel = -1; if (hidx > 0) { hidx--; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); renderDesc(); draw(); } }
+function redo() { S.sel = -1; if (hidx < hist.length - 1) { hidx++; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); renderDesc(); draw(); } }
 function updUndo() { $('btnUndo').disabled = hidx <= 0; $('btnRedo').disabled = hidx >= hist.length - 1; }
 const KEY = 'mathevisu.v1';
 function persist() {
   try {
-    const { objs, geo, tool, color, thick, measure, bg, snap, labels, geoPdf, frame, copyTransparent } = S;
-    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, frame, copyTransparent }));
+    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, frame, copyTransparent } = S;
+    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, frame, copyTransparent }));
   } catch (e) { }
 }
 function restore() {
@@ -157,6 +157,8 @@ function label(c, text, x, y, color, px, size = 16, align = 'center') {
   c.strokeText(text, x, y); c.fillStyle = color; c.fillText(text, x, y);
 }
 const lw = (ob, px) => (ob.thick ? 6 : 3) * px;
+/** Linienart: 0 durchgezogen, 1 gestrichelt, 2 gepunktet (alte Dateien ohne Angabe = durchgezogen) */
+function dashOf(ob, px) { const w = lw(ob, px); return ob.ds === 1 ? [w * 3.5, w * 2.2] : ob.ds === 2 ? [0.01, w * 2.2] : []; }
 
 function drawSegLen(c, a, b, color, px, len) {
   if (len < 1) return;
@@ -169,6 +171,7 @@ function drawSegLen(c, a, b, color, px, len) {
 function drawObj(c, ob, v, px) {
   const col = colorOf(ob.c);
   c.strokeStyle = col; c.fillStyle = col; c.lineCap = 'round'; c.lineJoin = 'round';
+  c.setLineDash(['seg', 'path', 'circ', 'arc'].includes(ob.t) ? dashOf(ob, px) : []);
   if (ob.t === 'seg') {
     const a = toScreen(ob.a, v), b = toScreen(ob.b, v);
     c.lineWidth = lw(ob, px); c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
@@ -198,6 +201,7 @@ function drawObj(c, ob, v, px) {
       label(c, fmtCm(ob.r) + ' · ' + fmtDeg(Math.abs(ob.sw) * 180 / Math.PI), m.x + Math.cos(mid) * (rr + 22 * px), m.y + Math.sin(mid) * (rr + 22 * px), col, px, 14);
     }
   }
+  c.setLineDash([]);
 }
 
 function angleValue(vx, a, b) {
@@ -225,13 +229,13 @@ function drawAngle(c, vw, aw, bw, col, v, px) {
 function drawLive(c, v, px) {
   const col = colorOf(S.color);
   c.strokeStyle = col; c.fillStyle = col; c.lineCap = 'round';
-  if (live.t === 'seg' || live.t === 'path' || live.t === 'circ') drawObj(c, { ...live, c: S.color, thick: S.thick }, v, px);
+  if (live.t === 'seg' || live.t === 'path' || live.t === 'circ') drawObj(c, { ...live, c: S.color, thick: S.thick, ds: S.dash }, v, px);
   if (live.t === 'seg') { const b = toScreen(live.b, v); label(c, fmtCm(dist(live.a, live.b)), b.x + 18, b.y - 22, col, px, 18, 'left'); }
   if (live.t === 'circ') { const m = toScreen(live.m, v); c.save(); c.setLineDash([6, 6]); c.lineWidth = 2; c.beginPath(); c.moveTo(m.x, m.y); const e = toScreen(live.e, v); c.lineTo(e.x, e.y); c.stroke(); c.restore(); }
   if (live.t === 'arc') {
     const m = toScreen(live.m, v);
     c.save(); c.setLineDash([6, 6]); c.lineWidth = 1.5; c.globalAlpha = 0.5; c.beginPath(); c.arc(m.x, m.y, live.r * v.k, 0, Math.PI * 2); c.stroke(); c.restore();
-    if (live.stage === 2) drawObj(c, { t: 'arc', m: live.m, r: live.r, a0: live.a0, sw: live.sw, c: S.color, thick: S.thick }, v, px);
+    if (live.stage === 2) drawObj(c, { t: 'arc', m: live.m, r: live.r, a0: live.a0, sw: live.sw, c: S.color, thick: S.thick, ds: S.dash }, v, px);
     const e = toScreen(arcPt(live, 1), v);
     c.save(); c.setLineDash([6, 6]); c.lineWidth = 2; c.beginPath(); c.moveTo(m.x, m.y); c.lineTo(e.x, e.y); c.stroke(); c.restore();
     label(c, live.stage === 1 ? 'r = ' + fmtCm(live.r) : fmtDeg(Math.abs(live.sw) * 180 / Math.PI), e.x + 18, e.y - 20, col, px, 18, 'left');
@@ -369,8 +373,8 @@ function arcSnapSweep(w) {
 }
 function finishArc() {
   const { m, r, a0, sw } = live; live = null; $('hint').hidden = true;
-  if (Math.abs(sw) >= 2 * Math.PI - 1e-6) S.objs.push({ t: 'circ', m, r, c: S.color, thick: S.thick });
-  else S.objs.push({ t: 'arc', m, r, a0, sw, c: S.color, thick: S.thick });
+  if (Math.abs(sw) >= 2 * Math.PI - 1e-6) S.objs.push({ t: 'circ', m, r, c: S.color, thick: S.thick, ds: S.dash });
+  else S.objs.push({ t: 'arc', m, r, a0, sw, c: S.color, thick: S.thick, ds: S.dash });
   record(); draw();
 }
 
@@ -409,7 +413,7 @@ function trimAt(w) {
   if (!g) { S.objs.splice(i, 1); record(); draw(); return; }
   const pts = [];
   S.objs.forEach((p, j) => { if (j === i) return; const h = geomOf(p); if (h) pts.push(...intersections(g, h)); });
-  const keep = { c: o.c, thick: o.thick }; let pieces = [];
+  const keep = { c: o.c, thick: o.thick, ds: o.ds }; let pieces = [];
   const EPS = 1e-6;
   if (o.t === 'seg' || o.t === 'arc') {
     const par = (p) => (o.t === 'seg' ? projParam(p, o.a, o.b).t / dist(o.a, o.b) : arcParam(o, p));
@@ -439,7 +443,7 @@ const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t 
 /* ---------- Auswahl (Farbe/Stärke nachträglich ändern) ---------- */
 function selectAt(w) {
   S.sel = hitIndex(w);
-  if (S.sel >= 0) { hint('Ausgewählt: jetzt Farbe oder Strichstärke antippen · Entf löscht', true); const o = S.objs[S.sel]; document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === o.c)); }
+  if (S.sel >= 0) { hint('Ausgewählt: jetzt Farbe, Strichstärke oder Linienart antippen · Entf löscht', true); const o = S.objs[S.sel]; setDash(o.ds || 0, false); document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === o.c)); }
   else hint(toolHints.select, true);
   draw();
 }
@@ -552,10 +556,10 @@ function endPtr(e) {
     case 'geo': if (!a.moved && a.tapTool) tapAction(a.tapTool, a.w); else persist(); break;
     case 'pan': persist(); break;
     case 'edge': case 'line':
-      if (live && dist(live.a, live.b) >= 1) { S.objs.push({ t: 'seg', a: live.a, b: live.b, c: S.color, thick: S.thick }); record(); }
+      if (live && dist(live.a, live.b) >= 1) { S.objs.push({ t: 'seg', a: live.a, b: live.b, c: S.color, thick: S.thick, ds: S.dash }); record(); }
       live = null; draw(); break;
-    case 'pen': if (live) { S.objs.push({ t: 'path', pts: simplify(live.pts), c: S.color, thick: S.thick }); record(); } live = null; draw(); break;
-    case 'circle': if (live && live.r >= 1) { S.objs.push({ t: 'circ', m: live.m, r: live.r, c: S.color, thick: S.thick }); record(); } live = null; draw(); break;
+    case 'pen': if (live) { S.objs.push({ t: 'path', pts: simplify(live.pts), c: S.color, thick: S.thick, ds: S.dash }); record(); } live = null; draw(); break;
+    case 'circle': if (live && live.r >= 1) { S.objs.push({ t: 'circ', m: live.m, r: live.r, c: S.color, thick: S.thick, ds: S.dash }); record(); } live = null; draw(); break;
     case 'erase': if (a.changed) record(); break;
     case 'tap': tapAction(a.tool, a.w); break;
     case 'arc1':
@@ -784,6 +788,48 @@ function openFile(f) {
   r.readAsText(f);
 }
 
+/* ---------- Konstruktionsbeschreibung (Reihenfolge der Entstehung) ---------- */
+function ptName(p) { const o = S.objs.find((q) => q.t === 'pt' && q.label && dist(q.p, p) < 0.6); return o ? o.label : null; }
+function describe() {
+  const sty = (o) => (o.ds === 1 ? ' (gestrichelt)' : o.ds === 2 ? ' (gepunktet)' : '');
+  const out = [];
+  for (const o of S.objs) {
+    if (o.t === 'seg') {
+      const a = ptName(o.a), b = ptName(o.b), len = fmtCm(dist(o.a, o.b));
+      out.push(a && b ? `Zeichne die Strecke [${a}${b}] mit der Länge ${len}${sty(o)}.`
+        : a || b ? `Zeichne von ${a || b} aus eine Strecke der Länge ${len}${sty(o)}.` : `Zeichne eine Strecke der Länge ${len}${sty(o)}.`);
+    } else if (o.t === 'pt') {
+      const host = S.objs.find((q) => q.t === 'seg' && segDist(o.p, q.a, q.b) < 0.6 && dist(o.p, q.a) > 0.6 && dist(o.p, q.b) > 0.6);
+      const hn = host && ptName(host.a) && ptName(host.b) ? ` auf der Strecke [${ptName(host.a)}${ptName(host.b)}]` : host ? ' auf einer Strecke' : '';
+      out.push(o.label ? `Markiere den Punkt ${o.label}${hn}.` : `Markiere einen Punkt${hn}.`);
+    } else if (o.t === 'circ') {
+      const m = ptName(o.m);
+      out.push(`Zeichne einen Kreis${m ? ' um ' + m : ''} mit dem Radius r = ${fmtCm(o.r)}${sty(o)}.`);
+    } else if (o.t === 'arc') {
+      const m = ptName(o.m), e0 = ptName(arcPt(o, 0)), e1 = ptName(arcPt(o, 1));
+      out.push(`Zeichne einen Kreisbogen${m ? ' um ' + m : ''} mit dem Radius r = ${fmtCm(o.r)} und dem Öffnungswinkel ${fmtDeg(Math.abs(o.sw) * 180 / Math.PI)}${e0 && e1 ? ` von ${e0} nach ${e1}` : ''}${sty(o)}.`);
+    } else if (o.t === 'ang') {
+      const a = ptName(o.a), v = ptName(o.v), b = ptName(o.b), val = fmtDeg(angleValue(o.v, o.a, o.b));
+      out.push(a && v && b ? `Markiere den Winkel ∠${a}${v}${b} = ${val}.` : v ? `Markiere den Winkel mit dem Scheitel ${v}: ${val}.` : `Markiere einen Winkel von ${val}.`);
+    } else if (o.t === 'path') out.push(`Zeichne eine Freihandlinie${sty(o)}.`);
+  }
+  return out;
+}
+function renderDesc() {
+  const box = $('descList'); if (!box || $('descPanel').hidden) return;
+  const items = describe(); box.textContent = '';
+  $('descEmpty').hidden = items.length > 0;
+  items.forEach((t) => { const li = document.createElement('li'); li.textContent = t; box.appendChild(li); });
+}
+function descText() {
+  const items = describe();
+  return 'Konstruktionsbeschreibung\n\n' + (items.length ? items.map((t, i) => `${i + 1}. ${t}`).join('\n') : 'Noch nichts konstruiert.') + '\n\nErstellt mit MatheVisu · Schülerfirma Dispektrum\n';
+}
+function toggleDesc(on) { const p = $('descPanel'); p.hidden = on === undefined ? !p.hidden : !on; if (!p.hidden) { closeMenu(); renderDesc(); } }
+async function copyDesc() {
+  try { await navigator.clipboard.writeText(descText()); toast('Beschreibung kopiert'); } catch (e) { toast('Kopieren nicht erlaubt – nutze „Als Textdatei speichern“'); }
+}
+
 /* ---------- Hintergrund & Kamera ---------- */
 async function setBg(bg) {
   S.bg = bg; document.body.classList.toggle('dark', bg === 'board');
@@ -811,7 +857,7 @@ const toolHints = {
   erase: 'Über Linien, Punkte oder Kreise wischen, um sie zu löschen',
   arc: 'Mittelpunkt antippen und zum Startpunkt ziehen, dann den Bogen aufziehen',
   trim: 'Auf ein Linien- oder Bogenstück tippen – es wird bis zum nächsten Schnittpunkt weggeschnitten',
-  select: 'Objekt antippen, dann Farbe oder Strichstärke wählen · Entf löscht',
+  select: 'Objekt antippen, dann Farbe, Strichstärke oder Linienart wählen · Entf löscht',
   frame: 'Rechteck aufziehen = Druckbereich für PDF, PNG und Kopieren · Ecken ziehen ändert die Größe',
 };
 function setTool(t) {
@@ -822,6 +868,13 @@ function setTool(t) {
 }
 function setColor(c) { S.color = c; document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === c)); persist(); }
 function setThick(v) { S.thick = v; $('btnWidth').textContent = v ? '━━' : '━'; $('btnWidth').classList.toggle('on', v); persist(); }
+const DASH_TXT = ['━', '╌╌', '···'], DASH_NAME = ['durchgezogen', 'gestrichelt', 'gepunktet'];
+function setDash(v, save = true) { S.dash = v; $('btnDash').textContent = DASH_TXT[v]; $('btnDash').classList.toggle('on', v > 0); $('btnDash').title = 'Linienart (X): ' + DASH_NAME[v]; if (save) persist(); }
+function cycleDash() {
+  if (S.tool === 'select' && S.sel >= 0) { const o = S.objs[S.sel], n = ((o.ds || 0) + 1) % 3; o.ds = n; record(); draw(); setDash(n); }
+  else setDash((S.dash + 1) % 3);
+  toast('Linienart: ' + DASH_NAME[S.dash]);
+}
 function setMeasure(v) { S.measure = v; $('btnMeasure').classList.toggle('on', v); persist(); draw(); }
 function setGeoOn(v) { S.geo.on = v; $('geoToggle').classList.toggle('on', v); persist(); draw(); }
 function rotateGeo(d) { S.geo.deg = norm360(Math.round(S.geo.deg) + d); persist(); draw(); }
@@ -845,6 +898,7 @@ document.querySelectorAll('.sw').forEach((b) => b.addEventListener('click', () =
 document.querySelectorAll('[data-rot]').forEach((b) => b.addEventListener('click', () => rotateGeo(+b.dataset.rot)));
 document.querySelectorAll('#bgSeg button').forEach((b) => b.addEventListener('click', () => setBg(b.dataset.bg)));
 $('btnWidth').onclick = () => { if (S.tool === 'select' && S.sel >= 0) { const o = S.objs[S.sel]; o.thick = !o.thick; record(); draw(); setThick(o.thick); } else setThick(!S.thick); };
+$('btnDash').onclick = cycleDash;
 $('btnMeasure').onclick = () => setMeasure(!S.measure);
 $('geoToggle').onclick = () => setGeoOn(!S.geo.on);
 $('geoZero').onclick = () => { S.geo.deg = 0; persist(); draw(); };
@@ -860,6 +914,10 @@ $('optGeoPdf').onchange = (e) => { S.geoPdf = e.target.checked; persist(); };
 $('optSnap').onchange = (e) => { S.snap = e.target.checked; persist(); };
 $('optLabels').onchange = (e) => { S.labels = e.target.checked; persist(); };
 $('optCopyTransp').onchange = (e) => { S.copyTransparent = e.target.checked; persist(); };
+$('btnDesc').onclick = () => toggleDesc(true);
+$('btnDescSave').onclick = () => saveBlob(new Blob([descText()], { type: 'text/plain;charset=utf-8' }), `MatheVisu_Beschreibung_${stamp()}.txt`);
+$('btnDescCopy').onclick = copyDesc;
+$('btnDescClose').onclick = () => toggleDesc(false);
 $('btnPresent').onclick = () => presenting(true);
 $('exitPresent').onclick = () => presenting(false);
 $('btnFull').onclick = toggleFullscreen;
@@ -885,10 +943,12 @@ document.addEventListener('keydown', (e) => {
   else if ((k === 'Delete' || k === 'Backspace') && S.sel >= 0) deleteSelected();
   else if (k === 'g' || k === 'G') setGeoOn(!S.geo.on);
   else if (k === 'm' || k === 'M') setMeasure(!S.measure);
+  else if (k === 'x' || k === 'X') cycleDash();
+  else if (k === 'i' || k === 'I') toggleDesc();
   else if (k === 'q' || k === 'Q') rotateGeo(e.shiftKey ? 15 : 1);
   else if (k === 'e' || k === 'E') rotateGeo(e.shiftKey ? -15 : -1);
   else if (k.startsWith('Arrow')) { const st = e.shiftKey ? 10 : 1; if (k === 'ArrowLeft') S.geo.x -= st; if (k === 'ArrowRight') S.geo.x += st; if (k === 'ArrowUp') S.geo.y -= st; if (k === 'ArrowDown') S.geo.y += st; persist(); draw(); }
-  else if (k === 'Escape') { live = null; S.sel = -1; $('hint').hidden = true; closeMenu(); presenting(false); draw(); }
+  else if (k === 'Escape') { live = null; S.sel = -1; $('hint').hidden = true; closeMenu(); $('descPanel').hidden = true; presenting(false); draw(); }
   else used = false;
   if (used) e.preventDefault();
 });
@@ -903,7 +963,7 @@ $('btnStart').addEventListener('click', () => {
 });
 let FRESH = true; try { FRESH = !localStorage.getItem(KEY); } catch (e) { }
 try { restore(); } catch (e) { }
-setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thick); setMeasure(S.measure); setGeoOn(S.geo.on);
+setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thick); setDash(S.dash || 0, false); setMeasure(S.measure); setGeoOn(S.geo.on);
 $('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
 setBg(S.bg === 'camera' ? 'white' : S.bg);
 hist = [JSON.stringify(S.objs)]; hidx = 0; updUndo();

@@ -95,3 +95,7 @@ kbd{background:var(--ui2);border:1px solid var(--line);border-radius:6px;padding
   .colors .sw{width:24px;height:24px}
 }
 @media (max-width:1180px){ #btnCopy{padding:7px 10px} }
+
+.desc-list{margin:10px 0;padding-left:26px;font-size:15px;line-height:1.5}
+.desc-list li{margin:6px 0;padding-left:4px}
+.desc-list li::marker{color:var(--yellow);font-weight:700}

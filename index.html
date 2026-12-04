@@ -82,6 +82,7 @@
       <button class="sw" data-c="#F8B933" style="--c:#F8B933" title="Gelb"></button>
     </div>
     <button id="btnWidth" class="mini" title="Strichstärke">━</button>
+    <button id="btnDash" class="mini" title="Linienart (X): durchgezogen">━</button>
     <button id="btnMeasure" class="mini on" title="Längen anzeigen (M)">cm</button>
   </nav>
 
@@ -102,6 +103,7 @@
     </div>
     <div class="group">
       <h3>Konstruktion</h3>
+      <button class="row-btn" id="btnDesc">Konstruktionsbeschreibung anzeigen (I)</button>
       <button class="row-btn" id="btnPng">Als Bild (PNG) speichern</button>
       <button class="row-btn" id="btnSave">Konstruktion speichern (zum Weiterbearbeiten)</button>
       <button class="row-btn" id="btnOpen">Konstruktion öffnen …</button>
@@ -123,11 +125,22 @@
       <p><b>Geodreieck:</b> ziehen = verschieben · runder Griff oder zwei Finger = drehen (rastet bei vollen Grad, bei 15°-Schritten stärker) · Pfeiltasten verschieben, <kbd>Q</kbd>/<kbd>E</kbd> drehen.</p>
       <p><b>Maus (wie im CAD):</b> Mausrad = zoomen · Mausrad oder rechte Taste gedrückt halten = Ansicht verschieben · <kbd>Shift</kbd>+Mausrad über dem Geodreieck = drehen.</p>
       <p><b>Tablet:</b> zwei Finger auf freier Fläche = zoomen/verschieben.</p>
-      <p><b>Bogen:</b> Mittelpunkt antippen, zum Startpunkt ziehen, dann den Bogen aufziehen. <b>Stutzen:</b> auf ein Stück tippen – es verschwindet bis zum nächsten Schnittpunkt. <b>Auswahl:</b> Objekt antippen, dann Farbe/Stärke wählen.</p>
+      <p><b>Bogen:</b> Mittelpunkt antippen, zum Startpunkt ziehen, dann den Bogen aufziehen. <b>Stutzen:</b> auf ein Stück tippen – es verschwindet bis zum nächsten Schnittpunkt. <b>Auswahl:</b> Objekt antippen, dann Farbe, Stärke oder Linienart wählen.</p>
+      <p><b>Linienart:</b> der Knopf neben der Strichstärke schaltet zwischen durchgezogen, gestrichelt und gepunktet um (<kbd>X</kbd>). <b>Konstruktionsbeschreibung:</b> im Menü oder mit <kbd>I</kbd> – listet alle Schritte der Reihe nach auf, als Text speicherbar.</p>
       <p><b>Druckbereich:</b> Rechteck aufziehen – PDF, PNG und Kopieren nehmen genau diesen Ausschnitt.</p>
-      <p><b>Tasten:</b> <kbd>A</kbd> Auswahl · <kbd>V</kbd> Bewegen · <kbd>L</kbd> Linie · <kbd>S</kbd> Stift · <kbd>P</kbd> Punkt · <kbd>K</kbd> Zirkel · <kbd>B</kbd> Bogen · <kbd>W</kbd> Winkel · <kbd>R</kbd> Radierer · <kbd>T</kbd> Stutzen · <kbd>D</kbd> Druckbereich · <kbd>G</kbd> Geodreieck · <kbd>M</kbd> Maße · <kbd>Entf</kbd> Auswahl löschen · <kbd>Strg</kbd>+<kbd>C</kbd> Kopieren · <kbd>Strg</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd></p>
+      <p><b>Tasten:</b> <kbd>A</kbd> Auswahl · <kbd>V</kbd> Bewegen · <kbd>L</kbd> Linie · <kbd>S</kbd> Stift · <kbd>P</kbd> Punkt · <kbd>K</kbd> Zirkel · <kbd>B</kbd> Bogen · <kbd>W</kbd> Winkel · <kbd>R</kbd> Radierer · <kbd>T</kbd> Stutzen · <kbd>D</kbd> Druckbereich · <kbd>G</kbd> Geodreieck · <kbd>M</kbd> Maße · <kbd>X</kbd> Linienart · <kbd>I</kbd> Beschreibung · <kbd>Entf</kbd> Auswahl löschen · <kbd>Strg</kbd>+<kbd>C</kbd> Kopieren · <kbd>Strg</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd></p>
     </details>
-    <p class="hint brand">MatheVisu · Schülerfirma Dispektrum · v1.1 · <a href="impressum.html">Impressum &amp; Datenschutz</a></p>
+    <p class="hint brand">MatheVisu · Schülerfirma Dispektrum · v1.2 · <a href="impressum.html">Impressum &amp; Datenschutz</a></p>
+  </aside>
+
+  <!-- Konstruktionsbeschreibung -->
+  <aside id="descPanel" class="panel" hidden>
+    <header><h2>Konstruktionsbeschreibung</h2><button class="x" id="btnDescClose" aria-label="Schließen">✕</button></header>
+    <p class="hint">Alle Schritte in der Reihenfolge, in der sie gezeichnet wurden. Die Liste wächst mit der Konstruktion mit.</p>
+    <ol id="descList" class="desc-list"></ol>
+    <p id="descEmpty" class="hint">Noch nichts konstruiert.</p>
+    <button class="row-btn" id="btnDescSave">Als Textdatei speichern (.txt)</button>
+    <button class="row-btn" id="btnDescCopy">In die Zwischenablage kopieren</button>
   </aside>
 
   <button id="exitPresent" class="chip exit-present" hidden>Leisten einblenden</button>
