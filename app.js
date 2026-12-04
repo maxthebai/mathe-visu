@@ -13,6 +13,8 @@ const S = {
   view: { k: 4, ox: 0, oy: 0 },     // Bildschirm = Welt * k + o
   tool: 'line', color: 'ink', thick: false, measure: true,
   bg: 'white', snap: true, labels: true, geoPdf: false,
+  frame: null,                      // Druckbereich in Weltkoordinaten {x,y,w,h}
+  sel: -1, copyTransparent: true,
 };
 const HYP = 80, APEX = 80;          // halbe Hypotenuse, Höhe (mm)
 const HANDLE_D = 13;                // Griff-Abstand über der Spitze (mm)
@@ -50,6 +52,7 @@ function snapCandidates() {
     else if (o.t === 'seg') out.push({ p: o.a }, { p: o.b });
     else if (o.t === 'circ') out.push({ p: o.m });
     else if (o.t === 'ang') out.push({ p: o.v });
+    else if (o.t === 'arc') out.push({ p: o.m }, { p: arcPt(o, 0) }, { p: arcPt(o, 1) });
   }
   return out;
 }
@@ -87,14 +90,14 @@ function record() {
   hist = hist.slice(0, hidx + 1); hist.push(JSON.stringify(S.objs)); if (hist.length > 200) hist.shift(); hidx = hist.length - 1;
   updUndo(); persist();
 }
-function undo() { if (hidx > 0) { hidx--; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); draw(); } }
-function redo() { if (hidx < hist.length - 1) { hidx++; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); draw(); } }
+function undo() { S.sel = -1; if (hidx > 0) { hidx--; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); draw(); } }
+function redo() { S.sel = -1; if (hidx < hist.length - 1) { hidx++; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); draw(); } }
 function updUndo() { $('btnUndo').disabled = hidx <= 0; $('btnRedo').disabled = hidx >= hist.length - 1; }
 const KEY = 'mathevisu.v1';
 function persist() {
   try {
-    const { objs, geo, tool, color, thick, measure, bg, snap, labels, geoPdf } = S;
-    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf }));
+    const { objs, geo, tool, color, thick, measure, bg, snap, labels, geoPdf, frame, copyTransparent } = S;
+    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, frame, copyTransparent }));
   } catch (e) { }
 }
 function restore() {
@@ -113,7 +116,8 @@ let hoverEdge = null, rotating = false;
 function draw() {
   const dpr = board.width / Math.max(1, W());
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera' });
+  render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera', sel: S.sel });
+  if (S.frame) drawFrame(ctx);
   const deg = norm360(Math.round(S.geo.deg));
   $('geoAngle').textContent = deg + '°';
 }
@@ -127,7 +131,10 @@ function render(c, w, h, v, o) {
     if (S.bg === 'grid') drawGrid(c, w, h, v, px);
   }
   // Objekte
-  for (const ob of S.objs) drawObj(c, ob, v, px);
+  S.objs.forEach((ob, i) => {
+    if (i === o.sel) { c.save(); c.shadowColor = '#F8B933'; c.shadowBlur = 14 * px; drawObj(c, { ...ob, thick: true }, v, px); drawObj(c, { ...ob, thick: true }, v, px); c.restore(); }
+    drawObj(c, ob, v, px);
+  });
   if (o.live && live) drawLive(c, v, px);
   if (o.geo) drawGeo(c, v, px, o.live);
 }
@@ -182,6 +189,14 @@ function drawObj(c, ob, v, px) {
     if (S.measure) label(c, 'r = ' + fmtCm(ob.r), m.x, m.y - 16 * px, col, px, 15);
   } else if (ob.t === 'ang') {
     drawAngle(c, ob.v, ob.a, ob.b, col, v, px);
+  } else if (ob.t === 'arc') {
+    const m = toScreen(ob.m, v);
+    c.lineWidth = lw(ob, px); c.beginPath(); c.arc(m.x, m.y, ob.r * v.k, ob.a0, ob.a0 + ob.sw, ob.sw < 0); c.stroke();
+    c.beginPath(); c.arc(m.x, m.y, 2.5 * px, 0, Math.PI * 2); c.fill();
+    if (S.measure) {
+      const mid = ob.a0 + ob.sw / 2, rr = ob.r * v.k;
+      label(c, fmtCm(ob.r) + ' · ' + fmtDeg(Math.abs(ob.sw) * 180 / Math.PI), m.x + Math.cos(mid) * (rr + 22 * px), m.y + Math.sin(mid) * (rr + 22 * px), col, px, 14);
+    }
   }
 }
 
@@ -213,6 +228,15 @@ function drawLive(c, v, px) {
   if (live.t === 'seg' || live.t === 'path' || live.t === 'circ') drawObj(c, { ...live, c: S.color, thick: S.thick }, v, px);
   if (live.t === 'seg') { const b = toScreen(live.b, v); label(c, fmtCm(dist(live.a, live.b)), b.x + 18, b.y - 22, col, px, 18, 'left'); }
   if (live.t === 'circ') { const m = toScreen(live.m, v); c.save(); c.setLineDash([6, 6]); c.lineWidth = 2; c.beginPath(); c.moveTo(m.x, m.y); const e = toScreen(live.e, v); c.lineTo(e.x, e.y); c.stroke(); c.restore(); }
+  if (live.t === 'arc') {
+    const m = toScreen(live.m, v);
+    c.save(); c.setLineDash([6, 6]); c.lineWidth = 1.5; c.globalAlpha = 0.5; c.beginPath(); c.arc(m.x, m.y, live.r * v.k, 0, Math.PI * 2); c.stroke(); c.restore();
+    if (live.stage === 2) drawObj(c, { t: 'arc', m: live.m, r: live.r, a0: live.a0, sw: live.sw, c: S.color, thick: S.thick }, v, px);
+    const e = toScreen(arcPt(live, 1), v);
+    c.save(); c.setLineDash([6, 6]); c.lineWidth = 2; c.beginPath(); c.moveTo(m.x, m.y); c.lineTo(e.x, e.y); c.stroke(); c.restore();
+    label(c, live.stage === 1 ? 'r = ' + fmtCm(live.r) : fmtDeg(Math.abs(live.sw) * 180 / Math.PI), e.x + 18, e.y - 20, col, px, 18, 'left');
+  }
+  if (live.t === 'framedraw') { /* wird in drawFrame gezeichnet */ }
   if (live.t === 'angpick') {
     live.pts.forEach((p) => { const s = toScreen(p, v); c.beginPath(); c.arc(s.x, s.y, 7, 0, Math.PI * 2); c.fillStyle = '#F8B933'; c.fill(); });
     if (live.pts.length >= 2) { const a = toScreen(live.pts[0], v), b = toScreen(live.pts[1], v); c.strokeStyle = '#F8B933'; c.lineWidth = 2; c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); }
@@ -308,6 +332,147 @@ function drawGeo(c, v, px, interactive) {
   }
 }
 
+/* ---------- Kreisbögen ---------- */
+const normPi = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a <= -Math.PI) a += 2 * Math.PI; return a; };
+function arcPt(o, t) { const a = o.a0 + t * o.sw; return { x: o.m.x + Math.cos(a) * o.r, y: o.m.y + Math.sin(a) * o.r }; }
+/** Lage eines Punktes auf dem Bogen als 0…1, oder null wenn außerhalb */
+function arcParam(o, w) {
+  const a = Math.atan2(w.y - o.m.y, w.x - o.m.x);
+  let d = (a - o.a0) * Math.sign(o.sw || 1); d = ((d % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  const t = d / Math.abs(o.sw); return t <= 1 + 1e-9 ? Math.min(1, t) : null;
+}
+function startArc(w) { const s = snap(w); act = { kind: 'arc1' }; live = { t: 'arc', m: s.p, r: 0, a0: 0, sw: 0, stage: 1, snapAt: s.pt ? s.p : null }; hint('Zum Startpunkt des Bogens ziehen (legt den Radius fest)', true); draw(); }
+function moveArcRadius(w) {
+  const np = nearestPoint(w); const tgt = np && dist(np.p, live.m) > 0.5 ? np.p : w;
+  const d = dist(live.m, tgt) || 1; live.r = np ? d : Math.round(d); live.a0 = Math.atan2(tgt.y - live.m.y, tgt.x - live.m.x);
+  live.snapAt = np ? np.p : null; draw();
+}
+function arcSweepStart(w) {
+  if (live.hovered) return;                 // mit der Maus schon aufgezogen: Klick beendet
+  const a = Math.atan2(w.y - live.m.y, w.x - live.m.x);
+  live.raw = normPi(a - live.a0); live.prev = a; arcSnapSweep(w); draw();
+}
+function arcSweepMove(w, fromHover) {
+  const a = Math.atan2(w.y - live.m.y, w.x - live.m.x);
+  if (live.raw === undefined) { live.raw = 0; live.prev = live.a0; }
+  live.raw = Math.max(-2 * Math.PI, Math.min(2 * Math.PI, live.raw + normPi(a - live.prev))); live.prev = a;
+  if (fromHover !== false) live.hovered = live.hovered || fromHover === true;
+  arcSnapSweep(w); draw();
+}
+function arcSnapSweep(w) {
+  const np = nearestPoint(w);
+  if (np && Math.abs(dist(np.p, live.m) - live.r) * S.view.k < 8) { // Endpunkt genau auf vorhandenen Punkt
+    const target = Math.atan2(np.p.y - live.m.y, np.p.x - live.m.x);
+    const base = normPi(target - live.a0); const cands = [base, base + 2 * Math.PI, base - 2 * Math.PI];
+    live.sw = cands.reduce((b, c) => (Math.abs(c - live.raw) < Math.abs(b - live.raw) ? c : b)); live.snapAt = np.p;
+  } else { live.sw = Math.round(live.raw * 180 / Math.PI) * Math.PI / 180; live.snapAt = null; }
+}
+function finishArc() {
+  const { m, r, a0, sw } = live; live = null; $('hint').hidden = true;
+  if (Math.abs(sw) >= 2 * Math.PI - 1e-6) S.objs.push({ t: 'circ', m, r, c: S.color, thick: S.thick });
+  else S.objs.push({ t: 'arc', m, r, a0, sw, c: S.color, thick: S.thick });
+  record(); draw();
+}
+
+/* ---------- Schnittpunkte & Stutzen (wie „Trim“ in FreeCAD) ---------- */
+function geomOf(o) { return o.t === 'seg' ? { k: 's', a: o.a, b: o.b } : o.t === 'circ' ? { k: 'c', m: o.m, r: o.r } : o.t === 'arc' ? { k: 'c', m: o.m, r: o.r, arc: o } : null; }
+function interSS(g, h) {
+  const rx = g.b.x - g.a.x, ry = g.b.y - g.a.y, sx = h.b.x - h.a.x, sy = h.b.y - h.a.y, den = rx * sy - ry * sx;
+  if (Math.abs(den) < 1e-9) return [];
+  const qx = h.a.x - g.a.x, qy = h.a.y - g.a.y, t = (qx * sy - qy * sx) / den, u = (qx * ry - qy * rx) / den;
+  return t >= -1e-9 && t <= 1 + 1e-9 && u >= -1e-9 && u <= 1 + 1e-9 ? [{ x: g.a.x + t * rx, y: g.a.y + t * ry }] : [];
+}
+function interSC(g, c) {
+  const dx = g.b.x - g.a.x, dy = g.b.y - g.a.y, fx = g.a.x - c.m.x, fy = g.a.y - c.m.y;
+  const A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - c.r * c.r, D = B * B - 4 * A * C;
+  if (D < 0 || A < 1e-12) return [];
+  const out = []; const sq = Math.sqrt(D);
+  for (const t of D < 1e-12 ? [-B / (2 * A)] : [(-B - sq) / (2 * A), (-B + sq) / (2 * A)]) if (t >= -1e-9 && t <= 1 + 1e-9) out.push({ x: g.a.x + t * dx, y: g.a.y + t * dy });
+  return out;
+}
+function interCC(c1, c2) {
+  const d = dist(c1.m, c2.m); if (d < 1e-9 || d > c1.r + c2.r + 1e-9 || d < Math.abs(c1.r - c2.r) - 1e-9) return [];
+  const a = (c1.r * c1.r - c2.r * c2.r + d * d) / (2 * d), h = Math.sqrt(Math.max(0, c1.r * c1.r - a * a));
+  const px = c1.m.x + a * (c2.m.x - c1.m.x) / d, py = c1.m.y + a * (c2.m.y - c1.m.y) / d;
+  const rx = -(c2.m.y - c1.m.y) * h / d, ry = (c2.m.x - c1.m.x) * h / d;
+  return h < 1e-9 ? [{ x: px, y: py }] : [{ x: px + rx, y: py + ry }, { x: px - rx, y: py - ry }];
+}
+function intersections(g, h) {
+  let pts = g.k === 's' && h.k === 's' ? interSS(g, h) : g.k === 's' ? interSC(g, h) : h.k === 's' ? interSC(h, g) : interCC(g, h);
+  for (const q of [g, h]) if (q.arc) pts = pts.filter((p) => arcParam(q.arc, p) !== null);
+  return pts;
+}
+function trimAt(w) {
+  const i = hitIndex(w, 18);
+  if (i < 0) { toast('Tippe direkt auf eine Linie, einen Kreis oder Bogen'); return; }
+  const o = S.objs[i], g = geomOf(o);
+  if (!g) { S.objs.splice(i, 1); record(); draw(); return; }
+  const pts = [];
+  S.objs.forEach((p, j) => { if (j === i) return; const h = geomOf(p); if (h) pts.push(...intersections(g, h)); });
+  const keep = { c: o.c, thick: o.thick }; let pieces = [];
+  const EPS = 1e-6;
+  if (o.t === 'seg' || o.t === 'arc') {
+    const par = (p) => (o.t === 'seg' ? projParam(p, o.a, o.b).t / dist(o.a, o.b) : arcParam(o, p));
+    const ts = pts.map(par).filter((t) => t !== null && t > EPS && t < 1 - EPS).sort((a, b) => a - b);
+    const tc = par(o.t === 'seg' ? w : { x: o.m.x + (w.x - o.m.x), y: o.m.y + (w.y - o.m.y) }) ?? 0.5;
+    const lo = ts.filter((t) => t < tc).pop() ?? 0, hi = ts.find((t) => t > tc) ?? 1;
+    const part = (t0, t1) => o.t === 'seg'
+      ? { t: 'seg', a: lerp(o.a, o.b, t0), b: lerp(o.a, o.b, t1), ...keep }
+      : { t: 'arc', m: o.m, r: o.r, a0: o.a0 + o.sw * t0, sw: o.sw * (t1 - t0), ...keep };
+    if (lo > EPS) pieces.push(part(0, lo));
+    if (hi < 1 - EPS) pieces.push(part(hi, 1));
+  } else { // Vollkreis: braucht mindestens zwei Schnittpunkte
+    const angs = [...new Set(pts.map((p) => +((Math.atan2(p.y - o.m.y, p.x - o.m.x) + 2 * Math.PI) % (2 * Math.PI)).toFixed(9)))].sort((a, b) => a - b);
+    if (angs.length >= 2) {
+      const ac = (Math.atan2(w.y - o.m.y, w.x - o.m.x) + 2 * Math.PI) % (2 * Math.PI);
+      let prev = angs.filter((a) => a <= ac).pop(); if (prev === undefined) prev = angs[angs.length - 1];
+      let next = angs.find((a) => a > ac); if (next === undefined) next = angs[0];
+      const gap = ((next - prev) + 2 * Math.PI) % (2 * Math.PI) || 2 * Math.PI;
+      pieces.push({ t: 'arc', m: o.m, r: o.r, a0: next, sw: 2 * Math.PI - gap, ...keep });
+    }
+  }
+  S.objs.splice(i, 1, ...pieces.filter((p) => (p.t === 'seg' ? dist(p.a, p.b) > 0.05 : Math.abs(p.sw) * p.r > 0.05)));
+  S.sel = -1; record(); draw();
+}
+const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+
+/* ---------- Auswahl (Farbe/Stärke nachträglich ändern) ---------- */
+function selectAt(w) {
+  S.sel = hitIndex(w);
+  if (S.sel >= 0) { hint('Ausgewählt: jetzt Farbe oder Strichstärke antippen · Entf löscht', true); const o = S.objs[S.sel]; document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === o.c)); }
+  else hint(toolHints.select, true);
+  draw();
+}
+function deleteSelected() { if (S.sel < 0) return; S.objs.splice(S.sel, 1); S.sel = -1; record(); draw(); }
+
+/* ---------- Druckbereich ---------- */
+function frameScreen() { const a = toScreen({ x: S.frame.x, y: S.frame.y }), b = toScreen({ x: S.frame.x + S.frame.w, y: S.frame.y + S.frame.h }); return { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }; }
+function startFrame(sp, w) {
+  if (S.frame) {
+    const f = frameScreen(), cs = [[f.x, f.y], [f.x + f.w, f.y], [f.x, f.y + f.h], [f.x + f.w, f.y + f.h]];
+    const ci = cs.findIndex(([x, y]) => Math.hypot(sp.x - x, sp.y - y) < 26);
+    if (ci >= 0) { const [ox, oy] = cs[3 - ci]; act = { kind: 'frame', mode: 'size', anchor: toWorld(ox, oy) }; return; }
+    if (sp.x > f.x && sp.x < f.x + f.w && sp.y > f.y && sp.y < f.y + f.h) { act = { kind: 'frame', mode: 'move', p0: w, f0: { ...S.frame } }; return; }
+  }
+  S.frame = { x: w.x, y: w.y, w: 0, h: 0 }; act = { kind: 'frame', mode: 'size', anchor: w }; draw();
+}
+function moveFrame(sp, w) {
+  if (act.mode === 'move') { S.frame.x = act.f0.x + w.x - act.p0.x; S.frame.y = act.f0.y + w.y - act.p0.y; }
+  else { const a = act.anchor; S.frame = { x: Math.min(a.x, w.x), y: Math.min(a.y, w.y), w: Math.abs(w.x - a.x), h: Math.abs(w.y - a.y) }; }
+  draw();
+}
+function drawFrame(c) {
+  const f = frameScreen(); if (f.w < 2 || f.h < 2) return;
+  c.save();
+  c.beginPath(); c.rect(0, 0, W(), H()); c.rect(f.x, f.y, f.w, f.h); c.fillStyle = 'rgba(20,24,30,.16)'; c.fill('evenodd');
+  c.setLineDash([10, 6]); c.lineWidth = 2; c.strokeStyle = '#3786D4'; c.strokeRect(f.x, f.y, f.w, f.h); c.setLineDash([]);
+  if (S.tool === 'frame') { c.fillStyle = '#3786D4'; for (const [x, y] of [[f.x, f.y], [f.x + f.w, f.y], [f.x, f.y + f.h], [f.x + f.w, f.y + f.h]]) c.fillRect(x - 7, y - 7, 14, 14); }
+  const t = `Druckbereich · ${fmtCm(S.frame.w)} × ${fmtCm(S.frame.h)}`;
+  c.font = '700 13px system-ui, -apple-system, Segoe UI, Roboto, sans-serif'; const tw = c.measureText(t).width;
+  c.fillStyle = '#3786D4'; c.fillRect(f.x, f.y - 24, tw + 16, 22); c.fillStyle = '#fff'; c.textBaseline = 'middle'; c.textAlign = 'left'; c.fillText(t, f.x + 8, f.y - 13);
+  c.restore();
+}
+
 /* ---------- Eingabe ---------- */
 const ptrs = new Map();
 let act = null;     // laufende Aktion
@@ -318,6 +483,9 @@ board.addEventListener('pointerdown', (e) => {
   board.setPointerCapture(e.pointerId);
   const sp = screenPt(e); ptrs.set(e.pointerId, sp);
   closeMenu();
+  if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) { // Mausrad/rechts gedrückt halten = Ansicht verschieben (CAD-Konvention)
+    e.preventDefault(); act = { kind: 'pan', p0: sp, o0: { x: S.view.ox, y: S.view.oy } }; board.style.cursor = 'grabbing'; return;
+  }
   if (ptrs.size === 2) { startTwo(); return; }
   if (ptrs.size > 2) return;
   const w = toWorld(sp.x, sp.y);
@@ -328,6 +496,10 @@ board.addEventListener('pointerdown', (e) => {
     if (edge && S.snap) { startEdgeLine(edge, w); return; }
   }
   if (tool === 'circle') { startCircle(w); return; }
+  if (tool === 'arc') { if (live && live.t === 'arc' && live.stage === 2) { arcSweepStart(w); act = { kind: 'arc2' }; } else { startArc(w); } return; }
+  if (tool === 'frame') { startFrame(sp, w); return; }
+  if (tool === 'trim') { act = { kind: 'trimtap', w }; return; }
+  if (tool === 'select') { act = { kind: 'seltap', w }; return; }
   if (inGeo(w) && tool !== 'erase') {
     act = { kind: 'geo', p0: sp, g0: { x: S.geo.x, y: S.geo.y }, tapTool: ['point', 'angle'].includes(tool) ? tool : null, w, moved: false };
     return;
@@ -363,6 +535,9 @@ board.addEventListener('pointermove', (e) => {
     case 'pen': { const last = live.pts[live.pts.length - 1]; if (dist(last, w) * S.view.k > 1.5) { live.pts.push(w); draw(); } break; }
     case 'circle': moveCircle(w); break;
     case 'erase': if (eraseAt(w)) { act.changed = true; draw(); } break;
+    case 'arc1': moveArcRadius(w); break;
+    case 'arc2': arcSweepMove(w, false); break;
+    case 'frame': moveFrame(sp, w); break;
   }
 });
 
@@ -383,14 +558,25 @@ function endPtr(e) {
     case 'circle': if (live && live.r >= 1) { S.objs.push({ t: 'circ', m: live.m, r: live.r, c: S.color, thick: S.thick }); record(); } live = null; draw(); break;
     case 'erase': if (a.changed) record(); break;
     case 'tap': tapAction(a.tool, a.w); break;
+    case 'arc1':
+      if (live && live.r >= 1) { live.stage = 2; live.sw = 0; live.prev = live.a0; hint('Jetzt den Bogen aufziehen – mit der Maus bewegen und klicken, am Tablet ziehen', true); }
+      else live = null;
+      draw(); break;
+    case 'arc2': if (a.kind === 'arc2' && live && Math.abs(live.sw) > 0.01) finishArc(); break;
+    case 'frame': if (S.frame && (S.frame.w < 5 || S.frame.h < 5)) S.frame = null; persist(); draw(); break;
+    case 'trimtap': trimAt(a.w); break;
+    case 'seltap': selectAt(a.w); break;
   }
 }
 board.addEventListener('pointerup', endPtr);
+board.addEventListener('contextmenu', (e) => e.preventDefault());
+board.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
 board.addEventListener('pointercancel', (e) => { live = null; act = null; rotating = false; ptrs.delete(e.pointerId); draw(); });
 
 function hover(sp, type) {
   if (type !== 'mouse') return;
   const w = toWorld(sp.x, sp.y);
+  if (live && live.t === 'arc' && live.stage === 2) { arcSweepMove(w, true); }
   const he = S.tool === 'line' && S.snap ? nearEdge(w, 22) : null;
   const cursor = onHandle(w) ? 'grab' : he ? 'crosshair' : inGeo(w) ? 'move' : S.tool === 'move' ? 'grab' : 'crosshair';
   board.style.cursor = cursor;
@@ -450,16 +636,24 @@ function angleHint() {
   hint(['Tippe auf den Scheitelpunkt des Winkels', 'Tippe auf einen Punkt des ersten Schenkels', 'Tippe auf einen Punkt des zweiten Schenkels'][n], true);
 }
 /* Radierer */
+function hitTest(o, w, tol) {
+  if (o.t === 'pt') return dist(o.p, w) <= tol;
+  if (o.t === 'seg') return segDist(w, o.a, o.b) <= tol;
+  if (o.t === 'circ') return Math.abs(dist(o.m, w) - o.r) <= tol || dist(o.m, w) <= tol;
+  if (o.t === 'arc') return (Math.abs(dist(o.m, w) - o.r) <= tol && arcParam(o, w) !== null) || dist(o.m, w) <= tol * 0.6;
+  if (o.t === 'path') { for (let i = 1; i < o.pts.length; i++) if (segDist(w, o.pts[i - 1], o.pts[i]) <= tol) return true; return o.pts.length === 1 && dist(o.pts[0], w) <= tol; }
+  if (o.t === 'ang') return dist(o.v, w) <= 40 / S.view.k;
+  return false;
+}
+function hitIndex(w, px = 16) {
+  const tol = px / S.view.k; let best = -1, bd = Infinity;
+  S.objs.forEach((o, i) => { if (!hitTest(o, w, tol)) return; const d = o.t === 'pt' ? dist(o.p, w) * 0.5 : o.t === 'seg' ? segDist(w, o.a, o.b) : (o.t === 'circ' || o.t === 'arc') ? Math.abs(dist(o.m, w) - o.r) : tol; if (d < bd) { bd = d; best = i; } });
+  return best;
+}
 function eraseAt(w) {
   const tol = 14 / S.view.k; const before = S.objs.length;
-  S.objs = S.objs.filter((o) => {
-    if (o.t === 'pt') return dist(o.p, w) > tol;
-    if (o.t === 'seg') return segDist(w, o.a, o.b) > tol;
-    if (o.t === 'circ') return Math.abs(dist(o.m, w) - o.r) > tol && dist(o.m, w) > tol;
-    if (o.t === 'path') { for (let i = 1; i < o.pts.length; i++) if (segDist(w, o.pts[i - 1], o.pts[i]) <= tol) return false; return !(o.pts.length === 1 && dist(o.pts[0], w) <= tol); }
-    if (o.t === 'ang') return dist(o.v, w) > 40 / S.view.k;
-    return true;
-  });
+  S.objs = S.objs.filter((o) => !hitTest(o, w, tol));
+  if (S.objs.length !== before) S.sel = -1;
   return S.objs.length !== before;
 }
 function simplify(pts) { // Punkte ausdünnen
@@ -498,8 +692,9 @@ function moveTwo() {
 board.addEventListener('pointerup', () => { if (ptrs.size === 0) rotating = false; });
 board.addEventListener('wheel', (e) => {
   e.preventDefault(); const sp = screenPt(e), w = toWorld(sp.x, sp.y);
-  if (inGeo(w) && !e.ctrlKey) { S.geo.deg = norm360(Math.round(S.geo.deg) + (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 15 : 1)); draw(); persist(); return; }
-  const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)); zoomAt(sp, f);
+  const dy = e.deltaY || e.deltaX;
+  if (e.shiftKey && inGeo(w)) { S.geo.deg = norm360(Math.round(S.geo.deg) + (dy < 0 ? 1 : -1) * (e.altKey ? 15 : 1)); draw(); persist(); return; }
+  const f = Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0015)); zoomAt(sp, f);
 }, { passive: false });
 function zoomAt(sp, f) {
   const w = toWorld(sp.x, sp.y); const k = Math.max(0.6, Math.min(40, S.view.k * f));
@@ -516,26 +711,46 @@ function centerGeo() { const c = toWorld(W() / 2, H() / 2 + APEX * S.view.k / 2)
 
 /* ---------- Export ---------- */
 function stamp() { const t = new Date(), z = (n) => String(n).padStart(2, '0'); return `${t.getFullYear()}-${z(t.getMonth() + 1)}-${z(t.getDate())}_${z(t.getHours())}-${z(t.getMinutes())}`; }
-function renderExport() {
-  const sc = 2, w = W(), h = H();
-  const c = document.createElement('canvas'); c.width = w * sc; c.height = h * sc;
-  const x = c.getContext('2d'); x.scale(sc, sc);
-  x.fillStyle = S.bg === 'board' ? '#1f2b25' : '#fff'; x.fillRect(0, 0, w, h);
-  if (S.bg === 'camera' && cam.videoWidth) {
-    const s = Math.min(w / cam.videoWidth, h / cam.videoHeight), dw = cam.videoWidth * s, dh = cam.videoHeight * s;
-    x.drawImage(cam, (w - dw) / 2, (h - dh) / 2, dw, dh);
+/** Druckbild: Druckbereich (falls gesetzt) oder sichtbarer Ausschnitt. transparent: ohne Hintergrund (zum Einfügen in GoodNotes) */
+function renderExport({ transparent = false } = {}) {
+  const r = S.frame || (() => { const a = toWorld(0, 0), b = toWorld(W(), H()); return { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }; })();
+  let k = S.view.k * 2; const maxSide = 4000;
+  if (Math.max(r.w, r.h) * k > maxSide) k = maxSide / Math.max(r.w, r.h);
+  if (Math.max(r.w, r.h) * k < 1600) k = 1600 / Math.max(r.w, r.h);
+  const px = k / S.view.k, cw = Math.round(r.w * k), ch = Math.round(r.h * k);
+  const v = { k, ox: -r.x * k, oy: -r.y * k };
+  const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+  const x = c.getContext('2d');
+  if (!transparent) {
+    x.fillStyle = S.bg === 'board' ? '#1f2b25' : '#fff'; x.fillRect(0, 0, cw, ch);
+    if (S.bg === 'camera' && cam.videoWidth) { // Kamerabild so platzieren, wie es auf dem Bildschirm liegt
+      const s = Math.min(W() / cam.videoWidth, H() / cam.videoHeight), dw = cam.videoWidth * s, dh = cam.videoHeight * s;
+      const tl = toWorld((W() - dw) / 2, (H() - dh) / 2);
+      x.drawImage(cam, tl.x * k + v.ox, tl.y * k + v.oy, dw / S.view.k * k, dh / S.view.k * k);
+    }
+    if (S.bg === 'grid') drawGrid(x, cw, ch, v, px);
   }
-  if (S.bg === 'grid') drawGrid(x, w, h, S.view, 1);
   const savedHover = hoverEdge, savedRot = rotating; hoverEdge = null; rotating = false;
-  render(x, w, h, S.view, { geo: S.geo.on && S.geoPdf, live: false, px: 1, bgFill: false, clear: false });
+  render(x, cw, ch, v, { geo: S.geo.on && S.geoPdf, live: false, px, bgFill: false, clear: false, sel: -1 });
   hoverEdge = savedHover; rotating = savedRot;
-  // Fußzeile mit Logo
-  const fc = S.bg === 'board' ? '#cfd3d8' : '#6d7178';
-  x.font = '600 12px system-ui, -apple-system, Segoe UI, Roboto, sans-serif'; x.fillStyle = fc; x.textAlign = 'left'; x.textBaseline = 'bottom';
-  const d = new Date();
-  x.fillText(`MatheVisu · Schülerfirma Dispektrum · ${d.toLocaleDateString('de-DE')} ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}`, 14, h - 10);
-  if (logoImg.complete) x.drawImage(logoImg, w - 54, h - 54, 42, 42);
+  if (!transparent) { // Fußzeile mit Logo
+    const f = Math.max(1, cw / 1400);
+    x.font = `600 ${12 * f}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`; x.fillStyle = S.bg === 'board' ? '#cfd3d8' : '#6d7178'; x.textAlign = 'left'; x.textBaseline = 'bottom';
+    const d = new Date();
+    x.fillText(`MatheVisu · Schülerfirma Dispektrum · ${d.toLocaleDateString('de-DE')} ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}`, 14 * f, ch - 10 * f);
+    if (logoImg.complete) x.drawImage(logoImg, cw - 54 * f, ch - 54 * f, 42 * f, 42 * f);
+  }
   return c;
+}
+/** In die Zwischenablage kopieren (z. B. direkt in GoodNotes einfügen) */
+async function copyImage() {
+  if (!navigator.clipboard || !window.ClipboardItem) { toast('Kopieren wird von diesem Browser nicht unterstützt – nutze „PNG speichern“'); return; }
+  try {
+    const c = renderExport({ transparent: S.copyTransparent });
+    const png = new Promise((res) => c.toBlob(res, 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    toast(S.frame ? 'Druckbereich kopiert – jetzt in GoodNotes einfügen' : 'Bild kopiert – jetzt in GoodNotes einfügen');
+  } catch (e) { toast('Kopieren nicht erlaubt: ' + (e.message || e.name)); }
 }
 async function saveBlob(blob, name) {
   const file = new File([blob], name, { type: blob.type });
@@ -594,11 +809,15 @@ const toolHints = {
   point: 'Tippen setzt einen Punkt – rastet an Linien, Punkten und der mm-Skala ein',
   circle: 'Mittelpunkt antippen und auf den Radius ziehen',
   erase: 'Über Linien, Punkte oder Kreise wischen, um sie zu löschen',
+  arc: 'Mittelpunkt antippen und zum Startpunkt ziehen, dann den Bogen aufziehen',
+  trim: 'Auf ein Linien- oder Bogenstück tippen – es wird bis zum nächsten Schnittpunkt weggeschnitten',
+  select: 'Objekt antippen, dann Farbe oder Strichstärke wählen · Entf löscht',
+  frame: 'Rechteck aufziehen = Druckbereich für PDF, PNG und Kopieren · Ecken ziehen ändert die Größe',
 };
 function setTool(t) {
-  S.tool = t; live = null;
+  S.tool = t; live = null; if (t !== 'select') S.sel = -1;
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
-  if (t === 'angle') angleHint(); else hint(toolHints[t]);
+  if (t === 'angle') angleHint(); else hint(toolHints[t], ['arc', 'trim', 'select', 'frame'].includes(t));
   persist(); draw();
 }
 function setColor(c) { S.color = c; document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === c)); persist(); }
@@ -619,16 +838,19 @@ async function toggleFullscreen() {
 }
 
 document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
-document.querySelectorAll('.sw').forEach((b) => b.addEventListener('click', () => setColor(b.dataset.c)));
+document.querySelectorAll('.sw').forEach((b) => b.addEventListener('click', () => {
+  if (S.tool === 'select' && S.sel >= 0) { S.objs[S.sel].c = b.dataset.c; record(); draw(); }
+  setColor(b.dataset.c);
+}));
 document.querySelectorAll('[data-rot]').forEach((b) => b.addEventListener('click', () => rotateGeo(+b.dataset.rot)));
 document.querySelectorAll('#bgSeg button').forEach((b) => b.addEventListener('click', () => setBg(b.dataset.bg)));
-$('btnWidth').onclick = () => setThick(!S.thick);
+$('btnWidth').onclick = () => { if (S.tool === 'select' && S.sel >= 0) { const o = S.objs[S.sel]; o.thick = !o.thick; record(); draw(); setThick(o.thick); } else setThick(!S.thick); };
 $('btnMeasure').onclick = () => setMeasure(!S.measure);
 $('geoToggle').onclick = () => setGeoOn(!S.geo.on);
 $('geoZero').onclick = () => { S.geo.deg = 0; persist(); draw(); };
 $('geoCenter').onclick = () => { if (!S.geo.on) setGeoOn(true); centerGeo(); };
 $('btnUndo').onclick = undo; $('btnRedo').onclick = redo;
-$('btnPdf').onclick = exportPdf; $('btnPng').onclick = exportPng; $('btnSave').onclick = saveFile;
+$('btnPdf').onclick = exportPdf; $('btnCopy').onclick = copyImage; $('btnFrameClear').onclick = () => { S.frame = null; persist(); draw(); closeMenu(); toast('Druckbereich entfernt'); }; $('btnPng').onclick = exportPng; $('btnSave').onclick = saveFile;
 $('btnOpen').onclick = () => $('fileOpen').click();
 $('fileOpen').onchange = (e) => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; };
 $('btnNew').onclick = () => { if (S.objs.length && !confirm('Die ganze Konstruktion löschen?')) return; S.objs = []; record(); draw(); closeMenu(); };
@@ -637,6 +859,7 @@ document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeMenu)
 $('optGeoPdf').onchange = (e) => { S.geoPdf = e.target.checked; persist(); };
 $('optSnap').onchange = (e) => { S.snap = e.target.checked; persist(); };
 $('optLabels').onchange = (e) => { S.labels = e.target.checked; persist(); };
+$('optCopyTransp').onchange = (e) => { S.copyTransparent = e.target.checked; persist(); };
 $('btnPresent').onclick = () => presenting(true);
 $('exitPresent').onclick = () => presenting(false);
 $('btnFull').onclick = toggleFullscreen;
@@ -646,6 +869,7 @@ document.addEventListener('keydown', (e) => {
   const k = e.key, ctrl = e.ctrlKey || e.metaKey; let used = true;
   if (ctrl && (k === 'z' || k === 'Z')) e.shiftKey ? redo() : undo();
   else if (ctrl && (k === 'y' || k === 'Y')) redo();
+  else if (ctrl && (k === 'c' || k === 'C')) copyImage();
   else if (ctrl) used = false;
   else if (k === 'v' || k === 'V') setTool('move');
   else if (k === 'l' || k === 'L') setTool('line');
@@ -654,12 +878,17 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'k' || k === 'K') setTool('circle');
   else if (k === 'w' || k === 'W') setTool('angle');
   else if (k === 'r' || k === 'R') setTool('erase');
+  else if (k === 'b' || k === 'B') setTool('arc');
+  else if (k === 't' || k === 'T') setTool('trim');
+  else if (k === 'a' || k === 'A') setTool('select');
+  else if (k === 'd' || k === 'D') setTool('frame');
+  else if ((k === 'Delete' || k === 'Backspace') && S.sel >= 0) deleteSelected();
   else if (k === 'g' || k === 'G') setGeoOn(!S.geo.on);
   else if (k === 'm' || k === 'M') setMeasure(!S.measure);
   else if (k === 'q' || k === 'Q') rotateGeo(e.shiftKey ? 15 : 1);
   else if (k === 'e' || k === 'E') rotateGeo(e.shiftKey ? -15 : -1);
   else if (k.startsWith('Arrow')) { const st = e.shiftKey ? 10 : 1; if (k === 'ArrowLeft') S.geo.x -= st; if (k === 'ArrowRight') S.geo.x += st; if (k === 'ArrowUp') S.geo.y -= st; if (k === 'ArrowDown') S.geo.y += st; persist(); draw(); }
-  else if (k === 'Escape') { live = null; closeMenu(); presenting(false); draw(); }
+  else if (k === 'Escape') { live = null; S.sel = -1; $('hint').hidden = true; closeMenu(); presenting(false); draw(); }
   else used = false;
   if (used) e.preventDefault();
 });
@@ -675,7 +904,7 @@ $('btnStart').addEventListener('click', () => {
 let FRESH = true; try { FRESH = !localStorage.getItem(KEY); } catch (e) { }
 try { restore(); } catch (e) { }
 setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thick); setMeasure(S.measure); setGeoOn(S.geo.on);
-$('optGeoPdf').checked = S.geoPdf; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
+$('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
 setBg(S.bg === 'camera' ? 'white' : S.bg);
 hist = [JSON.stringify(S.objs)]; hidx = 0; updUndo();
 $('hint').hidden = true;
