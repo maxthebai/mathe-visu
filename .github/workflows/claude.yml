@@ -39,4 +39,9 @@ jobs:
           # Läuft über das Claude-Abo. Secret anlegen mit dem Wert aus „claude setup-token“.
           # Alternativ API-Key: anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          claude_args: "--max-turns 40"
+          # gh issue/api erlaubt, damit Claude Issues aufteilen und als Sub-Issues verknüpfen kann
+          claude_args: |
+            --max-turns 40
+            --allowedTools "Bash(gh issue:*),Bash(gh api:*),Bash(gh label list:*)"
+        env:
+          GH_TOKEN: ${{ github.token }}
