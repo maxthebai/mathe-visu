@@ -264,9 +264,12 @@ function drawGeo(c, v, px, interactive) {
   c.lineWidth = 3 * u; c.strokeStyle = 'rgba(55,134,212,.25)'; c.stroke();
   const ink = '#14304f';
   c.strokeStyle = ink; c.fillStyle = ink;
-  // Hilfslinien parallel zur Hypotenuse
-  c.lineWidth = 0.8 * u; c.globalAlpha = 0.35;
-  for (let y = 10; y <= 40; y += 10) { c.beginPath(); c.moveTo(-HYP + y + 2, -y); c.lineTo(-52 + y * 0.2, -y); c.moveTo(52 - y * 0.2, -y); c.lineTo(HYP - y - 2, -y); c.stroke(); }
+  // Parallele Linien zur Hypotenuse im Abstand von 5 mm (volle cm etwas kräftiger)
+  c.globalAlpha = 0.3;
+  for (let y = 5; y < APEX; y += 5) {
+    const cm = y % 10 === 0, hw = HYP * (1 - y / APEX);
+    c.lineWidth = (cm ? 1 : 0.6) * u; c.beginPath(); c.moveTo(-hw, -y); c.lineTo(hw, -y); c.stroke();
+  }
   c.globalAlpha = 1;
   // Mittellinie zur Spitze
   c.lineWidth = 0.9 * u; c.beginPath(); c.moveTo(0, -3); c.lineTo(0, -APEX); c.stroke();
@@ -282,6 +285,25 @@ function drawGeo(c, v, px, interactive) {
   const fs = Math.max(3.6, 13 * u);
   c.font = `700 ${fs}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
   for (let i = -7; i <= 7; i++) c.fillText(String(Math.abs(i)), i * 10, -5.8 - 0.6);
+  // Zwei mm-Skalen entlang der Höhe, seitlich versetzt (links/rechts der Mittellinie), Nullpunkt an der Hypotenuse
+  const SC_X = 15, SC_LEN = 40;
+  c.lineWidth = 0.9 * u;
+  for (const sd of [-1, 1]) {
+    const x0 = sd * SC_X;
+    c.lineWidth = 0.9 * u; c.beginPath(); c.moveTo(x0, 0); c.lineTo(x0, -SC_LEN); c.stroke();
+    for (let i = 0; i <= SC_LEN; i++) {
+      const big = i % 10 === 0, mid = i % 5 === 0;
+      if (!big && !mid && !showMm) continue;
+      const len = big ? 4.2 : mid ? 3 : 1.9;
+      c.lineWidth = (big ? 1.3 : 0.8) * u; c.beginPath(); c.moveTo(x0, -i); c.lineTo(x0 + sd * len, -i); c.stroke();
+    }
+  }
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  const fs3 = Math.max(3.2, 11 * u);
+  c.font = `700 ${fs3}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+  for (let cm = 2; cm <= SC_LEN / 10; cm++) for (const sd of [-1, 1]) c.fillText(String(cm), sd * (SC_X - 4.5), -cm * 10);
+  c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  c.font = `700 ${fs}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
   // Winkelskala an den Katheten (wie beim echten Geodreieck): Strahl vom Nullpunkt bis zur Kante
   const edgeR = (cx, cy) => APEX / (Math.abs(cx) - cy);
   const showDeg = k * 60 * Math.PI / 180 >= 2.6 * px;
