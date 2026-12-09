@@ -102,8 +102,8 @@ function record() {
   hist = hist.slice(0, hidx + 1); hist.push(JSON.stringify(S.objs)); if (hist.length > 200) hist.shift(); hidx = hist.length - 1;
   updUndo(); persist(); renderDesc();
 }
-function undo() { S.sel = -1; if (hidx > 0) { hidx--; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); renderDesc(); draw(); } }
-function redo() { S.sel = -1; if (hidx < hist.length - 1) { hidx++; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); renderDesc(); draw(); } }
+function undo() { S.sel = -1; clearLasso(); if (hidx > 0) { hidx--; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); renderDesc(); draw(); } }
+function redo() { S.sel = -1; clearLasso(); if (hidx < hist.length - 1) { hidx++; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); renderDesc(); draw(); } }
 function updUndo() { $('btnUndo').disabled = hidx <= 0; $('btnRedo').disabled = hidx >= hist.length - 1; }
 const KEY = 'mathevisu.v1';
 function persist() {
@@ -131,7 +131,8 @@ function draw() { if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; d
 function drawNow() {
   const dpr = board.width / Math.max(1, W());
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera', sel: S.sel });
+  render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera', sel: S.sel, lsel: lasso && S.tool === 'lasso' ? new Set(lasso.idx) : null });
+  drawLasso(ctx);
   if (S.frame) drawFrame(ctx);
   const deg = norm360(Math.round(S.geo.deg));
   $('geoAngle').textContent = deg + '°';
@@ -147,7 +148,7 @@ function render(c, w, h, v, o) {
   }
   // Objekte
   S.objs.forEach((ob, i) => {
-    if (i === o.sel) { c.save(); c.shadowColor = '#F8B933'; c.shadowBlur = 14 * px; drawObj(c, { ...ob, thick: true }, v, px); drawObj(c, { ...ob, thick: true }, v, px); c.restore(); }
+    if (i === o.sel || (o.lsel && o.lsel.has(i))) { c.save(); c.shadowColor = '#F8B933'; c.shadowBlur = 14 * px; drawObj(c, { ...ob, thick: true }, v, px); drawObj(c, { ...ob, thick: true }, v, px); c.restore(); }
     drawObj(c, ob, v, px);
   });
   if (o.live && live) drawLive(c, v, px);
@@ -242,6 +243,7 @@ function drawAngle(c, vw, aw, bw, col, v, px) {
 }
 
 function drawLive(c, v, px) {
+  if (live.t === 'lasso') return;   // wird in drawLasso gezeichnet
   const col = colorOf(S.color);
   c.strokeStyle = col; c.fillStyle = col; c.lineCap = 'round';
   if (live.t === 'seg' || live.t === 'path' || live.t === 'circ') drawObj(c, { ...live, c: S.color, thick: S.thick, ds: S.dash }, v, px);
@@ -554,6 +556,166 @@ function interAt(w) {
 }
 function deleteSelected() { if (S.sel < 0) return; S.objs.splice(S.sel, 1); S.sel = -1; record(); draw(); }
 
+/* ---------- Lasso (wie in Goodnotes): frei umkreisen, dann verschieben, skalieren, drehen ---------- */
+let lasso = null;   // { idx: [Objektnummern] }
+const LASSO_PAD = 12, LASSO_ROT = 36;
+function clearLasso() { lasso = null; }
+/** Stützpunkte eines Objekts (Welt) – für Lasso-Treffer und Rahmen */
+function objSamples(o) {
+  if (o.t === 'pt') return [o.p];
+  if (o.t === 'seg') return [o.a, lerp(o.a, o.b, 0.25), lerp(o.a, o.b, 0.5), lerp(o.a, o.b, 0.75), o.b];
+  if (o.t === 'path') return o.pts;
+  if (o.t === 'ang') return [o.v, o.a, o.b];
+  if (o.t === 'circ') { const r = []; for (let i = 0; i < 16; i++) { const t = i * Math.PI / 8; r.push({ x: o.m.x + Math.cos(t) * o.r, y: o.m.y + Math.sin(t) * o.r }); } return r; }
+  if (o.t === 'arc') { const r = [o.m]; for (let i = 0; i <= 12; i++) r.push(arcPt(o, i / 12)); return r; }
+  return [];
+}
+function inPoly(p, poly) {
+  let ins = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) ins = !ins;
+  }
+  return ins;
+}
+/** Ein Objekt gilt als eingefangen, wenn mindestens die Hälfte seiner Stützpunkte im Lasso liegt */
+function lassoPick(poly) {
+  const idx = [];
+  S.objs.forEach((o, i) => {
+    const sm = o.t === 'arc' ? objSamples(o).slice(1) : objSamples(o);
+    if (!sm.length) return;
+    const n = sm.filter((p) => inPoly(p, poly)).length;
+    if (n / sm.length >= 0.5) idx.push(i);
+  });
+  return idx;
+}
+function lassoBoxWorld() {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const i of lasso.idx) for (const p of objSamples(S.objs[i])) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+  return { x0, y0, x1, y1 };
+}
+function lassoBoxScreen() {
+  const b = lassoBoxWorld(), a = toScreen({ x: b.x0, y: b.y0 }), c = toScreen({ x: b.x1, y: b.y1 });
+  return { x: a.x - LASSO_PAD, y: a.y - LASSO_PAD, w: c.x - a.x + 2 * LASSO_PAD, h: c.y - a.y + 2 * LASSO_PAD };
+}
+const lassoCorners = (r) => [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]];
+/** Knöpfe unter dem Rahmen (für das iPad, das keine Entf-Taste hat) */
+function lassoButtons(r) {
+  const bw = 96, bh = 34, gap = 10, y = r.y + r.h + 14, x = r.x + r.w / 2 - bw - gap / 2;
+  return [{ id: 'dup', txt: 'Kopie', x, y, w: bw, h: bh }, { id: 'del', txt: 'Löschen', x: x + bw + gap, y, w: bw, h: bh }];
+}
+function lassoHit(sp) {
+  const r = lassoBoxScreen(), tol = 24;
+  for (const b of lassoButtons(r)) if (sp.x >= b.x && sp.x <= b.x + b.w && sp.y >= b.y && sp.y <= b.y + b.h) return { mode: 'btn', id: b.id };
+  if (Math.hypot(sp.x - (r.x + r.w / 2), sp.y - (r.y - LASSO_ROT)) < tol) return { mode: 'rot' };
+  const cs = lassoCorners(r);
+  const ci = cs.findIndex(([x, y]) => Math.hypot(sp.x - x, sp.y - y) < tol);
+  if (ci >= 0) return { mode: 'scale', ci };
+  if (sp.x >= r.x && sp.x <= r.x + r.w && sp.y >= r.y && sp.y <= r.y + r.h) return { mode: 'move' };
+  return null;
+}
+/** Ähnlichkeitsabbildung p -> c + s·R(th)·(p − c) + d auf ein Objekt anwenden */
+function xfObj(o, c, s, th, d) {
+  const co = Math.cos(th), si = Math.sin(th);
+  const f = (p) => { const x = p.x - c.x, y = p.y - c.y; return { x: c.x + s * (x * co - y * si) + d.x, y: c.y + s * (x * si + y * co) + d.y }; };
+  const n = JSON.parse(JSON.stringify(o));
+  if (n.t === 'pt') n.p = f(o.p);
+  else if (n.t === 'seg') { n.a = f(o.a); n.b = f(o.b); }
+  else if (n.t === 'path') n.pts = o.pts.map(f);
+  else if (n.t === 'ang') { n.v = f(o.v); n.a = f(o.a); n.b = f(o.b); }
+  else if (n.t === 'circ') { n.m = f(o.m); n.r = o.r * s; }
+  else if (n.t === 'arc') { n.m = f(o.m); n.r = o.r * s; n.a0 = o.a0 + th; }
+  return n;
+}
+function startLasso(sp, w) {
+  if (lasso) {
+    const h = lassoHit(sp);
+    if (h && h.mode === 'btn') { act = { kind: 'lassobtn', id: h.id }; return; }
+    if (h) {
+      const b = lassoBoxWorld(), cw = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]];
+      const pivot = h.mode === 'scale' ? { x: cw[(h.ci + 2) % 4][0], y: cw[(h.ci + 2) % 4][1] } : { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+      act = { kind: 'lassoxf', mode: h.mode, w0: w, s0: sp, pivot, orig: lasso.idx.map((i) => S.objs[i]), moved: false };
+      return;
+    }
+    lasso = null;
+  }
+  act = { kind: 'lassodraw' }; live = { t: 'lasso', pts: [w] }; draw();
+}
+function moveLasso(sp, w) {
+  const a = act;
+  if (a.kind === 'lassodraw') { const last = live.pts[live.pts.length - 1]; if (dist(last, w) * S.view.k > 3) { live.pts.push(w); draw(); } return; }
+  if (!a.moved && Math.hypot(sp.x - a.s0.x, sp.y - a.s0.y) < 3) return;
+  a.moved = true;
+  let s = 1, th = 0, d = { x: 0, y: 0 };
+  if (a.mode === 'move') { d = { x: w.x - a.w0.x, y: w.y - a.w0.y }; hint(`Verschieben · ${fmtCm(Math.hypot(d.x, d.y))}`); }
+  else if (a.mode === 'scale') {
+    s = dist(w, a.pivot) / Math.max(0.01, dist(a.w0, a.pivot));
+    s = Math.max(0.05, Math.round(s * 100) / 100); if (Math.abs(s - 1) < 0.03) s = 1;
+    hint('Größe ×' + s.toFixed(2).replace('.', ',') + (s !== 1 ? ' · Längen ändern sich mit' : ''));
+  } else {
+    const ang = (p) => Math.atan2(p.y - a.pivot.y, p.x - a.pivot.x);
+    let deg = (ang(w) - ang(a.w0)) * 180 / Math.PI; deg = ((deg + 540) % 360) - 180;
+    const n15 = Math.round(deg / 15) * 15; deg = Math.abs(deg - n15) < 2 ? n15 : Math.round(deg);
+    th = deg * Math.PI / 180; hint('Drehen · ' + fmtDeg(Math.abs(deg)));
+  }
+  lasso.idx.forEach((i, j) => { S.objs[i] = xfObj(a.orig[j], a.pivot, s, th, d); });
+  draw();
+}
+function endLasso(a) {
+  if (a.kind === 'lassodraw') {
+    const pts = live ? live.pts : []; live = null;
+    const idx = pts.length >= 3 ? lassoPick(pts) : [];
+    lasso = idx.length ? { idx } : null;
+    hint(lasso ? `${idx.length} ${idx.length === 1 ? 'Objekt' : 'Objekte'} eingefangen · innen ziehen = verschieben, Ecke = Größe, runder Griff = drehen` : 'Nichts eingefangen – Objekte ganz umkreisen', true);
+    draw(); return;
+  }
+  if (a.kind === 'lassobtn') { if (a.id === 'del') deleteLasso(); else dupLasso(); return; }
+  if (a.moved) { record(); hint(toolHints.lasso, true); }
+  draw();
+}
+function deleteLasso() {
+  if (!lasso) return;
+  const del = new Set(lasso.idx); S.objs = S.objs.filter((o, i) => !del.has(i)); lasso = null; record(); hint(toolHints.lasso, true); draw();
+}
+/** Kopie 5 mm versetzt; benannte Punkte bekommen neue Namen */
+function dupLasso() {
+  if (!lasso) return;
+  const start = S.objs.length;
+  for (const i of lasso.idx) {
+    const n = xfObj(S.objs[i], { x: 0, y: 0 }, 1, 0, { x: 5, y: 5 });
+    if (n.t === 'pt' && n.label) n.label = /^S\d+$/.test(n.label) ? nextInterLabel() : nextLabel();
+    S.objs.push(n);
+  }
+  lasso = { idx: lasso.idx.map((_, j) => start + j) }; record(); toast('Kopie eingefügt'); draw();
+}
+/** Farbe, Strichstärke, Linienart auf alle eingefangenen Objekte anwenden */
+function lassoStyle(fn) { if (!lasso) return false; for (const i of lasso.idx) fn(S.objs[i]); record(); draw(); return true; }
+function drawLasso(c) {
+  c.save();
+  if (live && live.t === 'lasso' && live.pts.length > 1) {
+    c.beginPath(); live.pts.forEach((p, i) => { const s = toScreen(p); i ? c.lineTo(s.x, s.y) : c.moveTo(s.x, s.y); }); c.closePath();
+    c.fillStyle = 'rgba(55,134,212,.08)'; c.fill();
+    c.setLineDash([8, 6]); c.lineWidth = 2; c.strokeStyle = '#3786D4'; c.stroke();
+  }
+  if (lasso && S.tool === 'lasso') {
+    lasso.idx = lasso.idx.filter((i) => i < S.objs.length);
+    if (!lasso.idx.length) { lasso = null; c.restore(); return; }
+    const r = lassoBoxScreen();
+    c.setLineDash([8, 6]); c.lineWidth = 2; c.strokeStyle = '#3786D4'; c.strokeRect(r.x, r.y, r.w, r.h); c.setLineDash([]);
+    c.beginPath(); c.moveTo(r.x + r.w / 2, r.y); c.lineTo(r.x + r.w / 2, r.y - LASSO_ROT); c.stroke();
+    c.fillStyle = '#fff'; c.lineWidth = 2.5;
+    for (const [x, y] of lassoCorners(r)) { c.beginPath(); c.rect(x - 8, y - 8, 16, 16); c.fill(); c.stroke(); }
+    c.beginPath(); c.arc(r.x + r.w / 2, r.y - LASSO_ROT, 11, 0, Math.PI * 2); c.fillStyle = '#F8B933'; c.fill(); c.stroke();
+    c.beginPath(); c.arc(r.x + r.w / 2, r.y - LASSO_ROT, 5, -Math.PI * 0.9, Math.PI * 0.5); c.strokeStyle = '#1a1a1a'; c.lineWidth = 1.8; c.stroke();
+    c.font = '700 14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    for (const b of lassoButtons(r)) {
+      c.beginPath(); c.roundRect ? c.roundRect(b.x, b.y, b.w, b.h, 17) : c.rect(b.x, b.y, b.w, b.h);
+      c.fillStyle = b.id === 'del' ? '#b3261e' : '#2a2f36'; c.fill(); c.fillStyle = '#fff'; c.fillText(b.txt, b.x + b.w / 2, b.y + b.h / 2 + 0.5);
+    }
+  }
+  c.restore();
+}
+
 /* ---------- Druckbereich ---------- */
 function frameScreen() { const a = toScreen({ x: S.frame.x, y: S.frame.y }), b = toScreen({ x: S.frame.x + S.frame.w, y: S.frame.y + S.frame.h }); return { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }; }
 function startFrame(sp, w) {
@@ -609,6 +771,7 @@ board.addEventListener('pointerdown', (e) => {
   if (tool === 'frame') { startFrame(sp, w); return; }
   if (tool === 'trim') { act = { kind: 'trimtap', w }; return; }
   if (tool === 'inter') { act = { kind: 'intertap', w }; return; }
+  if (tool === 'lasso') { startLasso(sp, w); return; }
   if (tool === 'select') {
     const i = hitIndex(w);
     if (i >= 0 && S.objs[i].t === 'pt') { startPtMove(i, w); return; }   // Punkt antippen und ziehen = verschieben
@@ -653,6 +816,7 @@ board.addEventListener('pointermove', (e) => {
     case 'arc2': arcSweepMove(w, false); break;
     case 'frame': moveFrame(sp, w); break;
     case 'ptmove': movePt(w); break;
+    case 'lassodraw': case 'lassoxf': moveLasso(sp, w); break;
   }
 });
 
@@ -683,19 +847,21 @@ function endPtr(e) {
     case 'seltap': selectAt(a.w); break;
     case 'intertap': interAt(a.w); break;
     case 'ptmove': if (a.moved) { record(); hint(toolHints.select, true); } draw(); break;
+    case 'lassodraw': case 'lassoxf': case 'lassobtn': endLasso(a); break;
   }
 }
 board.addEventListener('pointerup', endPtr);
 board.addEventListener('contextmenu', (e) => e.preventDefault());
 board.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
-board.addEventListener('pointercancel', (e) => { live = null; act = null; rotating = false; ptrs.delete(e.pointerId); draw(); });
+board.addEventListener('pointercancel', (e) => { if (act && act.kind === 'lassoxf') lasso.idx.forEach((i, j) => { S.objs[i] = act.orig[j]; }); live = null; act = null; rotating = false; ptrs.delete(e.pointerId); draw(); });
 
 function hover(sp, type) {
   if (type !== 'mouse') return;
   const w = toWorld(sp.x, sp.y);
   if (live && live.t === 'arc' && live.stage === 2) { arcSweepMove(w, true); }
   const he = S.tool === 'line' && S.snap ? nearEdge(w, 22) : null;
-  const cursor = onHandle(w) ? 'grab' : he ? 'crosshair' : inGeo(w) ? 'move' : S.tool === 'move' ? 'grab' : 'crosshair';
+  const lh = S.tool === 'lasso' && lasso ? lassoHit(sp) : null;
+  const cursor = lh ? ({ move: 'move', rot: 'grab', btn: 'pointer' }[lh.mode] || (lh.ci % 2 ? 'nesw-resize' : 'nwse-resize')) : onHandle(w) ? 'grab' : he ? 'crosshair' : inGeo(w) ? 'move' : S.tool === 'move' ? 'grab' : 'crosshair';
   board.style.cursor = cursor;
   if (he !== hoverEdge) { hoverEdge = he; draw(); }
 }
@@ -894,7 +1060,7 @@ function openFile(f) {
   r.onload = () => {
     try {
       const o = JSON.parse(r.result); if (o.app !== 'MatheVisu' || !Array.isArray(o.objs)) throw 0;
-      S.objs = o.objs; if (o.geo) S.geo = { ...S.geo, ...o.geo }; if (o.view) S.view = o.view; if (o.bg) setBg(o.bg);
+      S.objs = o.objs; clearLasso(); if (o.geo) S.geo = { ...S.geo, ...o.geo }; if (o.view) S.view = o.view; if (o.bg) setBg(o.bg);
       record(); draw(); toast('Konstruktion geöffnet'); closeMenu();
     } catch (e) { toast('Diese Datei ist keine MatheVisu-Konstruktion'); }
   };
@@ -974,12 +1140,13 @@ const toolHints = {
   trim: 'Auf ein Linien- oder Bogenstück tippen – es wird bis zum nächsten Schnittpunkt weggeschnitten',
   select: 'Objekt antippen, dann Farbe, Strichstärke oder Linienart wählen · Punkte lassen sich ziehen (verschieben) · Entf löscht',
   inter: 'Zwei Linien, Kreise oder Bögen nacheinander antippen – der Schnittpunkt S1, S2 … wird angelegt',
+  lasso: 'Lasso: Objekte frei umkreisen · dann innen ziehen = verschieben, Ecke = vergrößern/verkleinern, runder Griff = drehen · Farbe/Stärke wirken auf alle',
   frame: 'Rechteck aufziehen = Druckbereich für PDF, PNG und Kopieren · Ecken ziehen ändert die Größe',
 };
 function setTool(t) {
-  S.tool = t; live = null; if (t !== 'select') S.sel = -1;
+  S.tool = t; live = null; if (t !== 'select') S.sel = -1; if (t !== 'lasso') clearLasso();
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
-  if (t === 'angle') angleHint(); else hint(toolHints[t], ['arc', 'trim', 'select', 'inter', 'frame'].includes(t));
+  if (t === 'angle') angleHint(); else hint(toolHints[t], ['arc', 'trim', 'select', 'inter', 'frame', 'lasso'].includes(t));
   persist(); draw();
 }
 function setColor(c) { S.color = c; document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === c)); persist(); }
@@ -987,6 +1154,7 @@ function setThick(v) { S.thick = v; $('btnWidth').textContent = v ? '━━' : '
 const DASH_TXT = ['━', '╌╌', '···'], DASH_NAME = ['durchgezogen', 'gestrichelt', 'gepunktet'];
 function setDash(v, save = true) { S.dash = v; $('btnDash').textContent = DASH_TXT[v]; $('btnDash').classList.toggle('on', v > 0); $('btnDash').title = 'Linienart (X): ' + DASH_NAME[v]; if (save) persist(); }
 function cycleDash() {
+  if (S.tool === 'lasso' && lasso) { const n = (S.dash + 1) % 3; lassoStyle((o) => { if (['seg', 'path', 'circ', 'arc'].includes(o.t)) o.ds = n; }); setDash(n); toast('Linienart: ' + DASH_NAME[n]); return; }
   if (S.tool === 'select' && S.sel >= 0) { const o = S.objs[S.sel], n = ((o.ds || 0) + 1) % 3; o.ds = n; record(); draw(); setDash(n); }
   else setDash((S.dash + 1) % 3);
   toast('Linienart: ' + DASH_NAME[S.dash]);
@@ -1009,11 +1177,12 @@ async function toggleFullscreen() {
 document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
 document.querySelectorAll('.sw').forEach((b) => b.addEventListener('click', () => {
   if (S.tool === 'select' && S.sel >= 0) { S.objs[S.sel].c = b.dataset.c; record(); draw(); }
+  if (S.tool === 'lasso') lassoStyle((o) => { o.c = b.dataset.c; });
   setColor(b.dataset.c);
 }));
 document.querySelectorAll('[data-rot]').forEach((b) => b.addEventListener('click', () => rotateGeo(+b.dataset.rot)));
 document.querySelectorAll('#bgSeg button').forEach((b) => b.addEventListener('click', () => setBg(b.dataset.bg)));
-$('btnWidth').onclick = () => { if (S.tool === 'select' && S.sel >= 0) { const o = S.objs[S.sel]; o.thick = !o.thick; record(); draw(); setThick(o.thick); } else setThick(!S.thick); };
+$('btnWidth').onclick = () => { if (S.tool === 'lasso' && lasso) { const v = !S.thick; lassoStyle((o) => { o.thick = v; }); setThick(v); return; } if (S.tool === 'select' && S.sel >= 0) { const o = S.objs[S.sel]; o.thick = !o.thick; record(); draw(); setThick(o.thick); } else setThick(!S.thick); };
 $('btnDash').onclick = cycleDash;
 $('btnMeasure').onclick = () => setMeasure(!S.measure);
 $('geoToggle').onclick = () => setGeoOn(!S.geo.on);
@@ -1023,7 +1192,7 @@ $('btnUndo').onclick = undo; $('btnRedo').onclick = redo;
 $('btnPdf').onclick = exportPdf; $('btnCopy').onclick = copyImage; $('btnFrameClear').onclick = () => { S.frame = null; persist(); draw(); closeMenu(); toast('Druckbereich entfernt'); }; $('btnPng').onclick = exportPng; $('btnSave').onclick = saveFile;
 $('btnOpen').onclick = () => $('fileOpen').click();
 $('fileOpen').onchange = (e) => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; };
-$('btnNew').onclick = () => { if (S.objs.length && !confirm('Die ganze Konstruktion löschen?')) return; S.objs = []; record(); draw(); closeMenu(); };
+$('btnNew').onclick = () => { if (S.objs.length && !confirm('Die ganze Konstruktion löschen?')) return; S.objs = []; clearLasso(); record(); draw(); closeMenu(); };
 $('btnMenu').onclick = () => { $('menu').hidden = !$('menu').hidden; };
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeMenu));
 $('optGeoPdf').onchange = (e) => { S.geoPdf = e.target.checked; persist(); };
@@ -1055,8 +1224,10 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'b' || k === 'B') setTool('arc');
   else if (k === 't' || k === 'T') setTool('trim');
   else if (k === 'a' || k === 'A') setTool('select');
+  else if (k === 'o' || k === 'O') setTool('lasso');
   else if (k === 'n' || k === 'N') setTool('inter');
   else if (k === 'd' || k === 'D') setTool('frame');
+  else if ((k === 'Delete' || k === 'Backspace') && S.tool === 'lasso' && lasso) deleteLasso();
   else if ((k === 'Delete' || k === 'Backspace') && S.sel >= 0) deleteSelected();
   else if (k === 'g' || k === 'G') setGeoOn(!S.geo.on);
   else if (k === 'm' || k === 'M') setMeasure(!S.measure);
@@ -1065,7 +1236,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'q' || k === 'Q') rotateGeo(e.shiftKey ? 15 : 1);
   else if (k === 'e' || k === 'E') rotateGeo(e.shiftKey ? -15 : -1);
   else if (k.startsWith('Arrow')) { const st = e.shiftKey ? 10 : 1; if (k === 'ArrowLeft') S.geo.x -= st; if (k === 'ArrowRight') S.geo.x += st; if (k === 'ArrowUp') S.geo.y -= st; if (k === 'ArrowDown') S.geo.y += st; persist(); draw(); }
-  else if (k === 'Escape') { live = null; S.sel = -1; $('hint').hidden = true; closeMenu(); $('descPanel').hidden = true; presenting(false); draw(); }
+  else if (k === 'Escape') { live = null; S.sel = -1; clearLasso(); $('hint').hidden = true; closeMenu(); $('descPanel').hidden = true; presenting(false); draw(); }
   else used = false;
   if (used) e.preventDefault();
 });
