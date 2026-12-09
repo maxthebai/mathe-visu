@@ -56,9 +56,9 @@ function snapCandidates() {
   }
   return out;
 }
-function nearestPoint(w, px = SNAP_PX) {
+function nearestPoint(w, px = SNAP_PX, skip = null) {
   let best = null, bd = px / S.view.k;
-  for (const c of snapCandidates()) { const d = dist(w, c.p); if (d < bd) { bd = d; best = c; } }
+  for (const c of snapCandidates()) { if (skip && skip.some((q) => dist(c.p, q) < 0.6)) continue; const d = dist(w, c.p); if (d < bd) { bd = d; best = c; } }
   return best;
 }
 function nearEdge(w, px = SNAP_PX) {
@@ -79,9 +79,21 @@ function snap(w, { segs = false } = {}) {
   }
   return { p: w };
 }
+/** Nächster freier Großbuchstabe (A, B, C … Z, A1, B1 …); „S“ bleibt den Schnittpunkten S1, S2 … vorbehalten */
 function nextLabel() {
   const used = new Set(S.objs.filter((o) => o.t === 'pt').map((o) => o.label));
-  for (let n = 0; ; n++) for (let i = 0; i < 26; i++) { const l = String.fromCharCode(65 + i) + (n ? n : ''); if (!used.has(l)) return l; }
+  for (let n = 0; ; n++) for (let i = 0; i < 26; i++) { const l = String.fromCharCode(65 + i) + (n ? n : ''); if (!used.has(l) && !/^S\d*$/.test(l)) return l; }
+}
+/** Schnittpunkte heißen immer S1, S2, S3 … (fortlaufend) */
+function nextInterLabel() {
+  let n = 0;
+  for (const o of S.objs) { const m = o.t === 'pt' && /^S(\d+)$/.exec(o.label || ''); if (m) n = Math.max(n, +m[1]); }
+  return 'S' + (n + 1);
+}
+/** Definierende Punkte eines neuen Objekts (Streckenenden, Kreis-/Bogenmittelpunkt, Bogenenden) bekommen einen Namen, falls dort noch kein Punkt liegt */
+function nameDefPoints(...ps) {
+  if (!S.labels) return;
+  for (const p of ps) if (!S.objs.some((q) => q.t === 'pt' && dist(q.p, p) < 0.6)) S.objs.push({ t: 'pt', p: { x: p.x, y: p.y }, label: nextLabel(), c: S.color, def: true });
 }
 
 /* ---------- Verlauf (Rückgängig) & Speichern ---------- */
@@ -113,7 +125,10 @@ function resize() {
 let live = null;     // Vorschau beim Zeichnen
 let hoverEdge = null, rotating = false;
 
-function draw() {
+/** Neuzeichnen: höchstens einmal pro Bildschirmbild (Stift und Finger liefern oft mehr Ereignisse, als der Bildschirm zeigen kann) */
+let rafId = 0;
+function draw() { if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; drawNow(); }); }
+function drawNow() {
   const dpr = board.width / Math.max(1, W());
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera', sel: S.sel });
@@ -249,14 +264,32 @@ function drawLive(c, v, px) {
 }
 
 /* Das Geodreieck */
+/** Beim Verschieben/Drehen wird der (unveränderliche) Körper als fertiges Bild gedreht statt jedes Mal neu gemalt – das ist am hochauflösenden iPad deutlich flüssiger */
+let geoSprite = null;
+function geoSpriteFor(k, dev) {
+  if (geoSprite && geoSprite.k === k && geoSprite.dev === dev) return geoSprite;
+  const s = dev * k, pad = 28 / k + 2, x0 = -HYP - pad, y0 = -APEX - pad, w = 2 * HYP + 2 * pad, h = APEX + 2 * pad;
+  if (w * s > 4096 || h * s > 4096) return null;
+  const cv = document.createElement('canvas'); cv.width = Math.ceil(w * s); cv.height = Math.ceil(h * s);
+  const x = cv.getContext('2d'); x.setTransform(s, 0, 0, s, -x0 * s, -y0 * s);
+  geoBody(x, k, 1, dev);
+  return (geoSprite = { k, dev, cv, x0, y0, w: cv.width / s, h: cv.height / s });
+}
 function drawGeo(c, v, px, interactive) {
   const k = v.k, a = rad();
   const o = toScreen({ x: S.geo.x, y: S.geo.y }, v);
   c.save(); c.translate(o.x, o.y); c.rotate(a); c.scale(k, k);
   const u = px / k;   // 1 Bildschirm-Pixel in mm
-  // Körper
+  const moving = interactive && act && (act.kind === 'geo' || act.kind === 'rot' || (act.kind === 'two' && act.geo));
+  const spr = moving ? geoSpriteFor(k, board.width / Math.max(1, W())) : null;
+  if (spr) c.drawImage(spr.cv, spr.x0, spr.y0, spr.w, spr.h); else geoBody(c, k, px, px);
+  geoOverlay(c, v, px, interactive, k, a, u);
+}
+/** Körper mit Skalen (Zeichenfläche bereits in mm, Ursprung = Nullpunkt). sh: Skalierung für den Schatten */
+function geoBody(c, k, px, sh) {
+  const u = px / k;
   c.beginPath(); c.moveTo(-HYP, 0); c.lineTo(HYP, 0); c.lineTo(0, -APEX); c.closePath();
-  c.save(); c.shadowColor = 'rgba(0,0,0,.25)'; c.shadowBlur = 14 * px; c.shadowOffsetY = 4 * px;
+  c.save(); c.shadowColor = 'rgba(0,0,0,.25)'; c.shadowBlur = 14 * sh; c.shadowOffsetY = 4 * sh;
   c.fillStyle = 'rgba(226,240,255,.62)'; c.fill(); c.restore();
   c.lineWidth = 1.6 * u; c.strokeStyle = 'rgba(29,53,87,.9)'; c.stroke();
   c.save(); c.clip();
@@ -328,6 +361,8 @@ function drawGeo(c, v, px, interactive) {
   // Logo und Name
   if (logoImg.complete && logoImg.naturalWidth) { c.globalAlpha = 0.92; c.drawImage(logoImg, -7, -27, 14, 14); c.globalAlpha = 1; }
   c.restore();
+}
+function geoOverlay(c, v, px, interactive, k, a, u) {
   // Nullpunkt
   c.lineWidth = 1.2 * u; c.strokeStyle = '#b3261e';
   c.beginPath(); c.arc(0, 0, 1.6, Math.PI, 2 * Math.PI); c.stroke();
@@ -395,25 +430,25 @@ function arcSnapSweep(w) {
 }
 function finishArc() {
   const { m, r, a0, sw } = live; live = null; $('hint').hidden = true;
-  if (Math.abs(sw) >= 2 * Math.PI - 1e-6) S.objs.push({ t: 'circ', m, r, c: S.color, thick: S.thick, ds: S.dash });
-  else S.objs.push({ t: 'arc', m, r, a0, sw, c: S.color, thick: S.thick, ds: S.dash });
+  if (Math.abs(sw) >= 2 * Math.PI - 1e-6) { S.objs.push({ t: 'circ', m, r, c: S.color, thick: S.thick, ds: S.dash }); nameDefPoints(m); }
+  else { const o = { t: 'arc', m, r, a0, sw, c: S.color, thick: S.thick, ds: S.dash }; S.objs.push(o); nameDefPoints(m, arcPt(o, 0), arcPt(o, 1)); }
   record(); draw();
 }
 
 /* ---------- Schnittpunkte & Stutzen (wie „Trim“ in FreeCAD) ---------- */
 function geomOf(o) { return o.t === 'seg' ? { k: 's', a: o.a, b: o.b } : o.t === 'circ' ? { k: 'c', m: o.m, r: o.r } : o.t === 'arc' ? { k: 'c', m: o.m, r: o.r, arc: o } : null; }
-function interSS(g, h) {
+function interSS(g, h, ext) {
   const rx = g.b.x - g.a.x, ry = g.b.y - g.a.y, sx = h.b.x - h.a.x, sy = h.b.y - h.a.y, den = rx * sy - ry * sx;
   if (Math.abs(den) < 1e-9) return [];
   const qx = h.a.x - g.a.x, qy = h.a.y - g.a.y, t = (qx * sy - qy * sx) / den, u = (qx * ry - qy * rx) / den;
-  return t >= -1e-9 && t <= 1 + 1e-9 && u >= -1e-9 && u <= 1 + 1e-9 ? [{ x: g.a.x + t * rx, y: g.a.y + t * ry }] : [];
+  return ext || (t >= -1e-9 && t <= 1 + 1e-9 && u >= -1e-9 && u <= 1 + 1e-9) ? [{ x: g.a.x + t * rx, y: g.a.y + t * ry }] : [];
 }
-function interSC(g, c) {
+function interSC(g, c, ext) {
   const dx = g.b.x - g.a.x, dy = g.b.y - g.a.y, fx = g.a.x - c.m.x, fy = g.a.y - c.m.y;
   const A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - c.r * c.r, D = B * B - 4 * A * C;
   if (D < 0 || A < 1e-12) return [];
   const out = []; const sq = Math.sqrt(D);
-  for (const t of D < 1e-12 ? [-B / (2 * A)] : [(-B - sq) / (2 * A), (-B + sq) / (2 * A)]) if (t >= -1e-9 && t <= 1 + 1e-9) out.push({ x: g.a.x + t * dx, y: g.a.y + t * dy });
+  for (const t of D < 1e-12 ? [-B / (2 * A)] : [(-B - sq) / (2 * A), (-B + sq) / (2 * A)]) if (ext || (t >= -1e-9 && t <= 1 + 1e-9)) out.push({ x: g.a.x + t * dx, y: g.a.y + t * dy });
   return out;
 }
 function interCC(c1, c2) {
@@ -423,13 +458,14 @@ function interCC(c1, c2) {
   const rx = -(c2.m.y - c1.m.y) * h / d, ry = (c2.m.x - c1.m.x) * h / d;
   return h < 1e-9 ? [{ x: px, y: py }] : [{ x: px + rx, y: py + ry }, { x: px - rx, y: py - ry }];
 }
-function intersections(g, h) {
-  let pts = g.k === 's' && h.k === 's' ? interSS(g, h) : g.k === 's' ? interSC(g, h) : h.k === 's' ? interSC(h, g) : interCC(g, h);
-  for (const q of [g, h]) if (q.arc) pts = pts.filter((p) => arcParam(q.arc, p) !== null);
+/** ext: Strecken als unendliche Geraden und Bögen als volle Kreise behandeln */
+function intersections(g, h, ext = false) {
+  let pts = g.k === 's' && h.k === 's' ? interSS(g, h, ext) : g.k === 's' ? interSC(g, h, ext) : h.k === 's' ? interSC(h, g, ext) : interCC(g, h);
+  if (!ext) for (const q of [g, h]) if (q.arc) pts = pts.filter((p) => arcParam(q.arc, p) !== null);
   return pts;
 }
 function trimAt(w) {
-  const i = hitIndex(w, 18);
+  const i = hitIndex(w, 18, (q) => q.t !== 'pt');   // die benannten Punkte an den Enden sollen das Stutzen nicht abfangen
   if (i < 0) { toast('Tippe direkt auf eine Linie, einen Kreis oder Bogen'); return; }
   const o = S.objs[i], g = geomOf(o);
   if (!g) { S.objs.splice(i, 1); record(); draw(); return; }
@@ -467,6 +503,53 @@ function selectAt(w) {
   S.sel = hitIndex(w);
   if (S.sel >= 0) { hint('Ausgewählt: jetzt Farbe, Strichstärke oder Linienart antippen · Entf löscht', true); const o = S.objs[S.sel]; setDash(o.ds || 0, false); document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === o.c)); }
   else hint(toolHints.select, true);
+  draw();
+}
+/** Punkt per Auswahl verschieben: alles, was an dieser Stelle hängt (Streckenenden, Kreis-/Bogenmittelpunkte, Winkelpunkte), wandert mit */
+function startPtMove(i, w) {
+  const p0 = { ...S.objs[i].p }, refs = [];
+  const at = (q) => dist(q, p0) < 0.6;
+  for (const o of S.objs) {
+    if (o.t === 'pt') { if (at(o.p)) refs.push([o, 'p']); }
+    else if (o.t === 'seg') { for (const k of ['a', 'b']) if (at(o[k])) refs.push([o, k]); }
+    else if (o.t === 'circ' || o.t === 'arc') { if (at(o.m)) refs.push([o, 'm']); }
+    else if (o.t === 'ang') { for (const k of ['v', 'a', 'b']) if (at(o[k])) refs.push([o, k]); }
+  }
+  selectAt(w);
+  act = { kind: 'ptmove', i, p0, w0: w, refs, cur: p0, moved: false, s0: toScreen(w) };
+}
+function movePt(w) {
+  const a = act;
+  if (!a.moved && Math.hypot(toScreen(w).x - a.s0.x, toScreen(w).y - a.s0.y) < 5) return;
+  a.moved = true;
+  let p = { x: a.p0.x + w.x - a.w0.x, y: a.p0.y + w.y - a.w0.y };
+  if (S.snap) { const np = nearestPoint(p, SNAP_PX, [a.p0, a.cur]); if (np) p = { ...np.p }; }
+  a.cur = p;
+  for (const [o, k] of a.refs) o[k] = { x: p.x, y: p.y };
+  hint(`Punkt ${S.objs[a.i].label || ''} verschieben`); draw();
+}
+
+/* ---------- Schnittpunkt-Werkzeug ---------- */
+const isGeom = (o) => !!geomOf(o);
+function interAt(w) {
+  const i = hitIndex(w, 18, isGeom);
+  if (i < 0) { toast('Tippe direkt auf eine Linie, einen Kreis oder Bogen'); return; }
+  if (S.sel < 0) { S.sel = i; hint('Jetzt das zweite Objekt antippen', true); draw(); return; }
+  if (i === S.sel) { S.sel = -1; hint(toolHints.inter, true); draw(); return; }   // nochmal auf das erste tippen = Auswahl aufheben
+  const g = geomOf(S.objs[S.sel]), h = geomOf(S.objs[i]);
+  let pts = intersections(g, h), ext = false;
+  if (!pts.length) { pts = intersections(g, h, true); ext = pts.length > 0; }
+  if (!pts.length) { toast('Diese beiden Objekte schneiden sich nicht'); return; }
+  const made = [], had = [];
+  for (const p of pts) {
+    const ex = S.objs.find((q) => q.t === 'pt' && dist(q.p, p) < 0.6);
+    if (ex) { had.push(ex.label || 'Punkt'); continue; }
+    const label = nextInterLabel(); made.push(label);
+    S.objs.push({ t: 'pt', p: { x: p.x, y: p.y }, label, c: S.color, isx: true });
+  }
+  S.sel = -1; hint(toolHints.inter, true);
+  if (made.length) { record(); toast((made.length > 1 ? 'Schnittpunkte ' : 'Schnittpunkt ') + made.join(' und ') + (ext ? ' (auf der Verlängerung)' : '')); }
+  else toast('Der Schnittpunkt ist schon als ' + had.join(' und ') + ' vorhanden');
   draw();
 }
 function deleteSelected() { if (S.sel < 0) return; S.objs.splice(S.sel, 1); S.sel = -1; record(); draw(); }
@@ -525,7 +608,12 @@ board.addEventListener('pointerdown', (e) => {
   if (tool === 'arc') { if (live && live.t === 'arc' && live.stage === 2) { arcSweepStart(w); act = { kind: 'arc2' }; } else { startArc(w); } return; }
   if (tool === 'frame') { startFrame(sp, w); return; }
   if (tool === 'trim') { act = { kind: 'trimtap', w }; return; }
-  if (tool === 'select') { act = { kind: 'seltap', w }; return; }
+  if (tool === 'inter') { act = { kind: 'intertap', w }; return; }
+  if (tool === 'select') {
+    const i = hitIndex(w);
+    if (i >= 0 && S.objs[i].t === 'pt') { startPtMove(i, w); return; }   // Punkt antippen und ziehen = verschieben
+    act = { kind: 'seltap', w }; return;
+  }
   if (inGeo(w) && tool !== 'erase') {
     act = { kind: 'geo', p0: sp, g0: { x: S.geo.x, y: S.geo.y }, tapTool: ['point', 'angle'].includes(tool) ? tool : null, w, moved: false };
     return;
@@ -551,7 +639,7 @@ board.addEventListener('pointermove', (e) => {
       S.geo.deg = snapDeg(act.deg0 - d * 180 / Math.PI); draw(); break;
     }
     case 'geo': {
-      if (!act.moved && Math.hypot(sp.x - act.p0.x, sp.y - act.p0.y) < 8) return;
+      if (!act.moved && Math.hypot(sp.x - act.p0.x, sp.y - act.p0.y) < (act.tapTool ? 8 : 3)) return;
       act.moved = true;
       S.geo.x = act.g0.x + (sp.x - act.p0.x) / S.view.k; S.geo.y = act.g0.y + (sp.y - act.p0.y) / S.view.k; draw(); break;
     }
@@ -564,24 +652,25 @@ board.addEventListener('pointermove', (e) => {
     case 'arc1': moveArcRadius(w); break;
     case 'arc2': arcSweepMove(w, false); break;
     case 'frame': moveFrame(sp, w); break;
+    case 'ptmove': movePt(w); break;
   }
 });
 
 function endPtr(e) {
   if (!ptrs.has(e.pointerId)) return;
   ptrs.delete(e.pointerId);
-  if (act && act.kind === 'two') { if (ptrs.size === 0) { act = null; persist(); } return; }
+  if (act && act.kind === 'two') { if (ptrs.size === 0) { act = null; persist(); draw(); } return; }
   if (!act) return;
   const a = act; act = null;
   switch (a.kind) {
     case 'rot': rotating = false; persist(); draw(); break;
-    case 'geo': if (!a.moved && a.tapTool) tapAction(a.tapTool, a.w); else persist(); break;
+    case 'geo': if (!a.moved && a.tapTool) tapAction(a.tapTool, a.w); else { persist(); draw(); } break;
     case 'pan': persist(); break;
     case 'edge': case 'line':
-      if (live && dist(live.a, live.b) >= 1) { S.objs.push({ t: 'seg', a: live.a, b: live.b, c: S.color, thick: S.thick, ds: S.dash }); record(); }
+      if (live && dist(live.a, live.b) >= 1) { S.objs.push({ t: 'seg', a: live.a, b: live.b, c: S.color, thick: S.thick, ds: S.dash }); nameDefPoints(live.a, live.b); record(); }
       live = null; draw(); break;
     case 'pen': if (live) { S.objs.push({ t: 'path', pts: simplify(live.pts), c: S.color, thick: S.thick, ds: S.dash }); record(); } live = null; draw(); break;
-    case 'circle': if (live && live.r >= 1) { S.objs.push({ t: 'circ', m: live.m, r: live.r, c: S.color, thick: S.thick, ds: S.dash }); record(); } live = null; draw(); break;
+    case 'circle': if (live && live.r >= 1) { S.objs.push({ t: 'circ', m: live.m, r: live.r, c: S.color, thick: S.thick, ds: S.dash }); nameDefPoints(live.m); record(); } live = null; draw(); break;
     case 'erase': if (a.changed) record(); break;
     case 'tap': tapAction(a.tool, a.w); break;
     case 'arc1':
@@ -592,6 +681,8 @@ function endPtr(e) {
     case 'frame': if (S.frame && (S.frame.w < 5 || S.frame.h < 5)) S.frame = null; persist(); draw(); break;
     case 'trimtap': trimAt(a.w); break;
     case 'seltap': selectAt(a.w); break;
+    case 'intertap': interAt(a.w); break;
+    case 'ptmove': if (a.moved) { record(); hint(toolHints.select, true); } draw(); break;
   }
 }
 board.addEventListener('pointerup', endPtr);
@@ -671,9 +762,9 @@ function hitTest(o, w, tol) {
   if (o.t === 'ang') return dist(o.v, w) <= 40 / S.view.k;
   return false;
 }
-function hitIndex(w, px = 16) {
+function hitIndex(w, px = 16, filter = null) {
   const tol = px / S.view.k; let best = -1, bd = Infinity;
-  S.objs.forEach((o, i) => { if (!hitTest(o, w, tol)) return; const d = o.t === 'pt' ? dist(o.p, w) * 0.5 : o.t === 'seg' ? segDist(w, o.a, o.b) : (o.t === 'circ' || o.t === 'arc') ? Math.abs(dist(o.m, w) - o.r) : tol; if (d < bd) { bd = d; best = i; } });
+  S.objs.forEach((o, i) => { if ((filter && !filter(o)) || !hitTest(o, w, tol)) return; const d = o.t === 'pt' ? dist(o.p, w) * 0.5 : o.t === 'seg' ? segDist(w, o.a, o.b) : (o.t === 'circ' || o.t === 'arc') ? Math.abs(dist(o.m, w) - o.r) : tol; if (d < bd) { bd = d; best = i; } });
   return best;
 }
 function eraseAt(w) {
@@ -821,8 +912,10 @@ function describe() {
       out.push(a && b ? `Zeichne die Strecke [${a}${b}] mit der Länge ${len}${sty(o)}.`
         : a || b ? `Zeichne von ${a || b} aus eine Strecke der Länge ${len}${sty(o)}.` : `Zeichne eine Strecke der Länge ${len}${sty(o)}.`);
     } else if (o.t === 'pt') {
+      if (o.def) continue;   // automatisch benannte Streckenenden/Mittelpunkte: stehen schon bei ihrem Objekt
       const host = S.objs.find((q) => q.t === 'seg' && segDist(o.p, q.a, q.b) < 0.6 && dist(o.p, q.a) > 0.6 && dist(o.p, q.b) > 0.6);
       const hn = host && ptName(host.a) && ptName(host.b) ? ` auf der Strecke [${ptName(host.a)}${ptName(host.b)}]` : host ? ' auf einer Strecke' : '';
+      if (o.isx) { out.push(`Markiere den Schnittpunkt ${o.label}.`); continue; }
       out.push(o.label ? `Markiere den Punkt ${o.label}${hn}.` : `Markiere einen Punkt${hn}.`);
     } else if (o.t === 'circ') {
       const m = ptName(o.m);
@@ -879,13 +972,14 @@ const toolHints = {
   erase: 'Über Linien, Punkte oder Kreise wischen, um sie zu löschen',
   arc: 'Mittelpunkt antippen und zum Startpunkt ziehen, dann den Bogen aufziehen',
   trim: 'Auf ein Linien- oder Bogenstück tippen – es wird bis zum nächsten Schnittpunkt weggeschnitten',
-  select: 'Objekt antippen, dann Farbe, Strichstärke oder Linienart wählen · Entf löscht',
+  select: 'Objekt antippen, dann Farbe, Strichstärke oder Linienart wählen · Punkte lassen sich ziehen (verschieben) · Entf löscht',
+  inter: 'Zwei Linien, Kreise oder Bögen nacheinander antippen – der Schnittpunkt S1, S2 … wird angelegt',
   frame: 'Rechteck aufziehen = Druckbereich für PDF, PNG und Kopieren · Ecken ziehen ändert die Größe',
 };
 function setTool(t) {
   S.tool = t; live = null; if (t !== 'select') S.sel = -1;
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
-  if (t === 'angle') angleHint(); else hint(toolHints[t], ['arc', 'trim', 'select', 'frame'].includes(t));
+  if (t === 'angle') angleHint(); else hint(toolHints[t], ['arc', 'trim', 'select', 'inter', 'frame'].includes(t));
   persist(); draw();
 }
 function setColor(c) { S.color = c; document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === c)); persist(); }
@@ -961,6 +1055,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'b' || k === 'B') setTool('arc');
   else if (k === 't' || k === 'T') setTool('trim');
   else if (k === 'a' || k === 'A') setTool('select');
+  else if (k === 'n' || k === 'N') setTool('inter');
   else if (k === 'd' || k === 'D') setTool('frame');
   else if ((k === 'Delete' || k === 'Backspace') && S.sel >= 0) deleteSelected();
   else if (k === 'g' || k === 'G') setGeoOn(!S.geo.on);
@@ -992,5 +1087,5 @@ hist = [JSON.stringify(S.objs)]; hidx = 0; updUndo();
 $('hint').hidden = true;
 if (!canFullscreen() || isInstalledApp()) $('btnFull').hidden = true;
 window.addEventListener('resize', () => { if (!app.hidden) resize(); });
-logoImg.onload = () => { if (!app.hidden) draw(); };
+logoImg.onload = () => { geoSprite = null; if (!app.hidden) draw(); };
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
