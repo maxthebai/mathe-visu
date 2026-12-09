@@ -1,5 +1,5 @@
 // Offline-Cache: die App funktioniert nach dem ersten Öffnen auch ohne WLAN.
-const CACHE = 'mathevisu-v4';
+const CACHE = 'mathevisu-v5';
 const FILES = ['./', 'index.html', 'impressum.html', 'pdf.js', 'style.css', 'app.js', 'logo.png', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))); self.skipWaiting(); });
