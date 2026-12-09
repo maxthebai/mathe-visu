@@ -39,6 +39,10 @@ jobs:
           # Läuft über das Claude-Abo. Secret anlegen mit dem Wert aus „claude setup-token“.
           # Alternativ API-Key: anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # SFZUlm hat keine Schreibrechte im Repo, darf @claude aber trotzdem auslösen.
+          # Nur mit eigenem github_token wirksam. Niemals "*" eintragen!
+          allowed_non_write_users: "SFZUlm"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
           # gh issue/api erlaubt, damit Claude Issues aufteilen und als Sub-Issues verknüpfen kann
           claude_args: |
             --max-turns 40
