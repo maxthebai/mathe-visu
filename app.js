@@ -286,7 +286,7 @@ function drawGeo(c, v, px, interactive) {
   c.font = `700 ${fs}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
   for (let i = -7; i <= 7; i++) c.fillText(String(Math.abs(i)), i * 10, -5.8 - 0.6);
   // Zwei mm-Skalen entlang der Höhe, seitlich versetzt (links/rechts der Mittellinie), Nullpunkt an der Hypotenuse
-  const SC_X = 16, SC_LEN = 50;
+  const SC_X = 15, SC_LEN = 40;
   c.lineWidth = 0.9 * u;
   for (const sd of [-1, 1]) {
     const x0 = sd * SC_X;
@@ -301,7 +301,7 @@ function drawGeo(c, v, px, interactive) {
   c.textAlign = 'center'; c.textBaseline = 'middle';
   const fs3 = Math.max(3.2, 11 * u);
   c.font = `700 ${fs3}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
-  for (let cm = 1; cm <= SC_LEN / 10; cm++) for (const sd of [-1, 1]) c.fillText(String(cm), sd * (SC_X + 8), -cm * 10);
+  for (let cm = 2; cm <= SC_LEN / 10; cm++) for (const sd of [-1, 1]) c.fillText(String(cm), sd * (SC_X - 4.5), -cm * 10);
   c.textAlign = 'center'; c.textBaseline = 'alphabetic';
   c.font = `700 ${fs}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
   // Winkelskala an den Katheten (wie beim echten Geodreieck): Strahl vom Nullpunkt bis zur Kante
