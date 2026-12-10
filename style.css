@@ -99,3 +99,18 @@ kbd{background:var(--ui2);border:1px solid var(--line);border-radius:6px;padding
 .desc-list{margin:10px 0;padding-left:26px;font-size:15px;line-height:1.5}
 .desc-list li{margin:6px 0;padding-left:4px}
 .desc-list li::marker{color:var(--yellow);font-weight:700}
+
+/* ---------- Angeheftete Konstruktionsbeschreibung: feste Seitenleiste rechts (280 px) ---------- */
+#descPanel header .chip{margin-left:auto;margin-right:8px}
+.panel.dock{top:0;right:0;bottom:0;width:280px;z-index:4;border-radius:0;border-width:0 0 0 1px;box-shadow:none;padding:12px}
+.panel.dock h2{font-size:16px}
+.panel.dock header .chip{margin-right:6px;padding:6px 10px;font-size:13px}
+.panel.dock .x{width:34px;height:34px}
+.panel.dock .desc-list{padding-left:22px;font-size:14px}
+.panel.dock .desc-list li.last{color:var(--yellow)}
+.app.docked #board,.app.docked #cam{width:calc(100% - 280px)}
+.app.docked .topbar{right:290px}
+.app.docked .toolbar,.app.docked .hint-bar,.app.docked .toast{left:calc((100% - 280px) / 2)}
+.app.docked .toolbar{max-width:calc(100vw - 296px)}
+.app.docked #menu{right:290px}
+.app.docked .exit-present{right:292px}
