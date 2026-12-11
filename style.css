@@ -99,3 +99,43 @@ kbd{background:var(--ui2);border:1px solid var(--line);border-radius:6px;padding
 .desc-list{margin:10px 0;padding-left:26px;font-size:15px;line-height:1.5}
 .desc-list li{margin:6px 0;padding-left:4px}
 .desc-list li::marker{color:var(--yellow);font-weight:700}
+
+/* ---------- Angeheftete Konstruktionsbeschreibung: feste Seitenleiste rechts (280 px) ---------- */
+#descPanel header .chip{margin-left:auto;margin-right:8px}
+/* Kopf der Leiste: Titel kürzt sich, damit „Lösen“ und ✕ immer sichtbar bleiben */
+.panel.dock header{gap:6px}
+.panel.dock header h2{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.panel.dock header .chip{margin:0}
+.panel.dock{top:0;right:0;bottom:0;width:280px;z-index:4;border-radius:0;border-width:0 0 0 1px;box-shadow:none;padding:12px}
+.panel.dock h2{font-size:16px}
+.panel.dock header .chip{margin-right:6px;padding:6px 10px;font-size:13px}
+.panel.dock .x{width:34px;height:34px}
+.panel.dock .desc-list{padding-left:22px;font-size:14px}
+.panel.dock .desc-list li.last{color:var(--yellow)}
+.app.docked #board,.app.docked #cam{width:calc(100% - 280px)}
+.app.docked .topbar{right:290px}
+.app.docked .toolbar,.app.docked .hint-bar,.app.docked .toast{left:calc((100% - 280px) / 2)}
+.app.docked .toolbar{max-width:calc(100vw - 296px)}
+.app.docked #menu{right:290px}
+.app.docked .exit-present{right:292px}
+/* Weniger Platz neben der Leiste (z. B. Beamer 1280 × 800, iPad quer): Werkzeuge ohne Beschriftung, oben ohne Schriftzug */
+@media (max-width:1560px){
+  .app.docked .toolbar{gap:2px;padding:6px 7px}
+  .app.docked .toolbar [data-tool]{min-width:42px;padding:8px 4px}
+  .app.docked .toolbar [data-tool] span{display:none}
+  .app.docked .colors{gap:4px}
+  .app.docked .colors .sw{width:26px;height:26px}
+  .app.docked .brand b{display:none} .app.docked .brand{padding:5px}
+}
+/* Noch enger: Werkzeugleiste bricht in zwei Reihen um statt abgeschnitten zu werden */
+@media (max-width:1240px){
+  .app.docked .toolbar{flex-wrap:wrap;justify-content:center;row-gap:4px;overflow:visible;width:max-content}
+  .app.docked .toolbar .sep{display:none}
+  .app.docked .hint-bar{bottom:150px}
+  .app.docked .geo-ctl [data-rot="-15"],.app.docked .geo-ctl [data-rot="15"],.app.docked .geo-ctl #geoCenter{display:none}
+  .app.docked .geo-ctl{flex-wrap:nowrap}
+}
+/* Sehr schmal mit Leiste (iPad hochkant): Knöpfe oben rutschen in eine zweite Reihe statt unter die Leiste */
+@media (max-width:1000px){
+  .app.docked .topbar{flex-wrap:wrap;row-gap:8px}
+}

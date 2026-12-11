@@ -15,10 +15,14 @@ const S = {
   bg: 'white', snap: true, labels: true, geoPdf: false,
   frame: null,                      // Druckbereich in Weltkoordinaten {x,y,w,h}
   sel: -1, copyTransparent: true,
+  nid: 0,                           // Zähler für stabile Objekt-IDs (zählt nur hoch)
+  descDock: false, descOpen: false, // Konstruktionsbeschreibung als feste Seitenleiste (angeheftet) bzw. gerade offen
 };
 const HYP = 80, APEX = 80;          // halbe Hypotenuse, Höhe (mm)
 const HANDLE_D = 13;                // Griff-Abstand über der Spitze (mm)
-const SNAP_PX = 16;
+const SNAP_PX = 16, SNAP_PX_TOUCH = 24;   // Fangradius in Bildschirmpixeln (Finger und Stift sind ungenauer als die Maus)
+const DOCK_W = 280;                       // Breite der Seitenleiste (px)
+let ptype = 'mouse';
 
 /* ---------- Hilfen ---------- */
 const rad = () => -S.geo.deg * Math.PI / 180;
@@ -46,17 +50,19 @@ const colorOf = (c) => (c === 'ink' ? inkColor() : c);
 
 /* Fangpunkte: Punkte, Streckenenden, Kreismittelpunkte, Winkelscheitel */
 function snapCandidates() {
-  const out = [];
+  const out = [], pts = S.objs.filter((o) => o.t === 'pt');
+  const add = (p) => out.push({ p, pt: pts.find((q) => dist(q.p, p) < 0.6) });   // liegt dort ein benannter Punkt, wird er mitgeliefert (kein Doppelpunkt)
   for (const o of S.objs) {
     if (o.t === 'pt') out.push({ p: o.p, pt: o });
-    else if (o.t === 'seg') out.push({ p: o.a }, { p: o.b });
-    else if (o.t === 'circ') out.push({ p: o.m });
-    else if (o.t === 'ang') out.push({ p: o.v });
-    else if (o.t === 'arc') out.push({ p: o.m }, { p: arcPt(o, 0) }, { p: arcPt(o, 1) });
+    else if (o.t === 'seg') { add(o.a); add(o.b); }
+    else if (o.t === 'circ') add(o.m);
+    else if (o.t === 'ang') add(o.v);
+    else if (o.t === 'arc') { add(o.m); add(arcPt(o, 0)); add(arcPt(o, 1)); }
   }
   return out;
 }
-function nearestPoint(w, px = SNAP_PX, skip = null) {
+const snapPx = () => (ptype === 'mouse' ? SNAP_PX : SNAP_PX_TOUCH);
+function nearestPoint(w, px = snapPx(), skip = null) {
   let best = null, bd = px / S.view.k;
   for (const c of snapCandidates()) { if (skip && skip.some((q) => dist(c.p, q) < 0.6)) continue; const d = dist(w, c.p); if (d < bd) { bd = d; best = c; } }
   return best;
@@ -96,6 +102,13 @@ function nameDefPoints(...ps) {
   for (const p of ps) if (!S.objs.some((q) => q.t === 'pt' && dist(q.p, p) < 0.6)) S.objs.push({ t: 'pt', p: { x: p.x, y: p.y }, label: nextLabel(), c: S.color, def: true });
 }
 
+/** Stabile Objekt-ID (wird beim ersten Bedarf vergeben und mitgespeichert). Anders als die Listenposition ändert sie sich durch Löschen, Stutzen oder Rückgängig nicht */
+function idOf(o) {
+  if (!o.id) { let m = S.nid || 0; for (const q of S.objs) if (q.id > m) m = q.id; o.id = S.nid = m + 1; }
+  return o.id;
+}
+const byId = (id) => S.objs.find((q) => q.id === id) || null;
+
 /* ---------- Verlauf (Rückgängig) & Speichern ---------- */
 let hist = [], hidx = -1;
 function record() {
@@ -108,8 +121,8 @@ function updUndo() { $('btnUndo').disabled = hidx <= 0; $('btnRedo').disabled = 
 const KEY = 'mathevisu.v1';
 function persist() {
   try {
-    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, frame, copyTransparent } = S;
-    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, frame, copyTransparent }));
+    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, frame, copyTransparent, nid, descDock, descOpen } = S;
+    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, frame, copyTransparent, nid, descDock, descOpen }));
   } catch (e) { }
 }
 function restore() {
@@ -133,6 +146,7 @@ function drawNow() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera', sel: S.sel, lsel: lasso && S.tool === 'lasso' ? new Set(lasso.idx) : null });
   drawLasso(ctx);
+  if (hoverSnap && !(live && live.snapAt)) drawSnapRing(ctx, hoverSnap);
   if (S.frame) drawFrame(ctx);
   const deg = norm360(Math.round(S.geo.deg));
   $('geoAngle').textContent = deg + '°';
@@ -262,7 +276,24 @@ function drawLive(c, v, px) {
     live.pts.forEach((p) => { const s = toScreen(p, v); c.beginPath(); c.arc(s.x, s.y, 7, 0, Math.PI * 2); c.fillStyle = '#F8B933'; c.fill(); });
     if (live.pts.length >= 2) { const a = toScreen(live.pts[0], v), b = toScreen(live.pts[1], v); c.strokeStyle = '#F8B933'; c.lineWidth = 2; c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); }
   }
-  if (live.snapAt) { const s = toScreen(live.snapAt, v); c.strokeStyle = '#3786D4'; c.lineWidth = 2; c.beginPath(); c.arc(s.x, s.y, 10, 0, Math.PI * 2); c.stroke(); }
+  if (live.snapAt) drawSnapRing(c, live.snapAt);
+}
+/** Fangpunkt sichtbar machen: gelber Ring mit dunklem Rand, daneben der Name des Punkts */
+let hoverSnap = null;
+function drawSnapRing(c, p) {
+  const s = toScreen(p), n = ptName(p);
+  c.save(); c.setLineDash([]);
+  c.lineWidth = 6; c.strokeStyle = 'rgba(26,26,26,.85)'; c.beginPath(); c.arc(s.x, s.y, 12, 0, Math.PI * 2); c.stroke();
+  c.lineWidth = 3.5; c.strokeStyle = '#F8B933'; c.beginPath(); c.arc(s.x, s.y, 12, 0, Math.PI * 2); c.stroke();
+  if (n) label(c, n, s.x + 18, s.y + 20, inkColor(), 1, 18, 'left');
+  c.restore();
+}
+/** Vorschau des Fangpunkts (Maus: beim Überfahren, Finger/Stift: solange aufgesetzt) für die Werkzeuge, die Punkte fangen */
+function showSnap(w) {
+  const on = S.snap && ['line', 'circle', 'arc', 'point', 'angle'].includes(S.tool) && !(live && live.t === 'arc' && live.stage === 2);
+  const np = on ? nearestPoint(w) : null, p = np ? np.p : null;
+  if ((p && hoverSnap && dist(p, hoverSnap) < 1e-9) || (!p && !hoverSnap)) return;
+  hoverSnap = p; draw();
 }
 
 /* Das Geodreieck */
@@ -525,7 +556,7 @@ function movePt(w) {
   if (!a.moved && Math.hypot(toScreen(w).x - a.s0.x, toScreen(w).y - a.s0.y) < 5) return;
   a.moved = true;
   let p = { x: a.p0.x + w.x - a.w0.x, y: a.p0.y + w.y - a.w0.y };
-  if (S.snap) { const np = nearestPoint(p, SNAP_PX, [a.p0, a.cur]); if (np) p = { ...np.p }; }
+  if (S.snap) { const np = nearestPoint(p, snapPx(), [a.p0, a.cur]); if (np) p = { ...np.p }; }
   a.cur = p;
   for (const [o, k] of a.refs) o[k] = { x: p.x, y: p.y };
   hint(`Punkt ${S.objs[a.i].label || ''} verschieben`); draw();
@@ -542,12 +573,12 @@ function interAt(w) {
   let pts = intersections(g, h), ext = false;
   if (!pts.length) { pts = intersections(g, h, true); ext = pts.length > 0; }
   if (!pts.length) { toast('Diese beiden Objekte schneiden sich nicht'); return; }
-  const made = [], had = [];
+  const made = [], had = [], src = [idOf(S.objs[S.sel]), idOf(S.objs[i])];   // Elternobjekte über stabile IDs merken
   for (const p of pts) {
     const ex = S.objs.find((q) => q.t === 'pt' && dist(q.p, p) < 0.6);
     if (ex) { had.push(ex.label || 'Punkt'); continue; }
     const label = nextInterLabel(); made.push(label);
-    S.objs.push({ t: 'pt', p: { x: p.x, y: p.y }, label, c: S.color, isx: true });
+    S.objs.push({ t: 'pt', p: { x: p.x, y: p.y }, label, c: S.color, isx: true, src });
   }
   S.sel = -1; hint(toolHints.inter, true);
   if (made.length) { record(); toast((made.length > 1 ? 'Schnittpunkte ' : 'Schnittpunkt ') + made.join(' und ') + (ext ? ' (auf der Verlängerung)' : '')); }
@@ -682,7 +713,7 @@ function dupLasso() {
   if (!lasso) return;
   const start = S.objs.length;
   for (const i of lasso.idx) {
-    const n = xfObj(S.objs[i], { x: 0, y: 0 }, 1, 0, { x: 5, y: 5 });
+    const n = xfObj(S.objs[i], { x: 0, y: 0 }, 1, 0, { x: 5, y: 5 }); delete n.id; delete n.src;   // eine Kopie ist ein neues Objekt
     if (n.t === 'pt' && n.label) n.label = /^S\d+$/.test(n.label) ? nextInterLabel() : nextLabel();
     S.objs.push(n);
   }
@@ -751,7 +782,7 @@ function screenPt(e) { const r = board.getBoundingClientRect(); return { x: e.cl
 function onHandle(w) { const hr = Math.max(6 * S.view.k, 22); return S.geo.on && dist(w, handlePos()) * S.view.k < hr + 8; }
 
 board.addEventListener('pointerdown', (e) => {
-  board.setPointerCapture(e.pointerId);
+  board.setPointerCapture(e.pointerId); ptype = e.pointerType || 'mouse'; hoverSnap = null;
   const sp = screenPt(e); ptrs.set(e.pointerId, sp);
   closeMenu();
   if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) { // Mausrad/rechts gedrückt halten = Ansicht verschieben (CAD-Konvention)
@@ -785,11 +816,11 @@ board.addEventListener('pointerdown', (e) => {
   if (tool === 'line') { const s = snap(w); act = { kind: 'line' }; live = { t: 'seg', a: s.p, b: s.p, snapAt: s.pt || s.edge ? s.p : null }; draw(); return; }
   if (tool === 'pen') { act = { kind: 'pen' }; live = { t: 'path', pts: [w] }; draw(); return; }
   if (tool === 'erase') { act = { kind: 'erase', changed: eraseAt(w) }; draw(); return; }
-  if (tool === 'point' || tool === 'angle') { act = { kind: 'tap', tool, w }; return; }
+  if (tool === 'point' || tool === 'angle') { act = { kind: 'tap', tool, w }; showSnap(w); return; }
 });
 
 board.addEventListener('pointermove', (e) => {
-  const sp = screenPt(e);
+  const sp = screenPt(e); ptype = e.pointerType || 'mouse';
   if (!ptrs.has(e.pointerId)) { hover(sp, e.pointerType); return; }
   ptrs.set(e.pointerId, sp);
   if (!act) return;
@@ -816,13 +847,14 @@ board.addEventListener('pointermove', (e) => {
     case 'arc2': arcSweepMove(w, false); break;
     case 'frame': moveFrame(sp, w); break;
     case 'ptmove': movePt(w); break;
+    case 'tap': act.w = w; showSnap(w); break;   // Finger darf vor dem Loslassen noch zum Fangpunkt gleiten
     case 'lassodraw': case 'lassoxf': moveLasso(sp, w); break;
   }
 });
 
 function endPtr(e) {
   if (!ptrs.has(e.pointerId)) return;
-  ptrs.delete(e.pointerId);
+  ptrs.delete(e.pointerId); if (hoverSnap && e.pointerType !== 'mouse') { hoverSnap = null; draw(); }
   if (act && act.kind === 'two') { if (ptrs.size === 0) { act = null; persist(); draw(); } return; }
   if (!act) return;
   const a = act; act = null;
@@ -859,6 +891,7 @@ function hover(sp, type) {
   if (type !== 'mouse') return;
   const w = toWorld(sp.x, sp.y);
   if (live && live.t === 'arc' && live.stage === 2) { arcSweepMove(w, true); }
+  showSnap(w);
   const he = S.tool === 'line' && S.snap ? nearEdge(w, 22) : null;
   const lh = S.tool === 'lasso' && lasso ? lassoHit(sp) : null;
   const cursor = lh ? ({ move: 'move', rot: 'grab', btn: 'pointer' }[lh.mode] || (lh.ci % 2 ? 'nesw-resize' : 'nwse-resize')) : onHandle(w) ? 'grab' : he ? 'crosshair' : inGeo(w) ? 'move' : S.tool === 'move' ? 'grab' : 'crosshair';
@@ -1069,9 +1102,23 @@ function openFile(f) {
 
 /* ---------- Konstruktionsbeschreibung (Reihenfolge der Entstehung) ---------- */
 function ptName(p) { const o = S.objs.find((q) => q.t === 'pt' && q.label && dist(q.p, p) < 0.6); return o ? o.label : null; }
+/** „der Kreisbögen um A und B“ / „von Strecke [AB] und Kreis um C“ */
+function parentsText(par, many) {
+  const kind = (o) => (o.t === 'seg' ? 'Strecke' : o.t === 'circ' ? 'Kreis' : 'Kreisbogen');
+  const plural = { Strecke: 'Strecken', Kreis: 'Kreise', Kreisbogen: 'Kreisbögen' };
+  const nm = (o) => (o.t === 'seg' ? (ptName(o.a) && ptName(o.b) ? `[${ptName(o.a)}${ptName(o.b)}]` : '') : ptName(o.m) ? 'um ' + ptName(o.m) : '');
+  const [a, b] = par;
+  if (kind(a) === kind(b)) {
+    const ns = [nm(a), nm(b)];
+    if (a.t === 'seg') return `von ${ns.every(Boolean) ? plural.Strecke + ' ' + ns.join(' und ') : 'zwei Strecken'}`;
+    const um = ns.every((n) => n.startsWith('um '));
+    return `${many ? 'der' : 'von zwei'} ${plural[kind(a)]}${um ? ' um ' + ns.map((n) => n.slice(3)).join(' und ') : ''}`;
+  }
+  return 'von ' + [a, b].map((o) => `${kind(o)}${nm(o) ? ' ' + nm(o) : ''}`).join(' und ');
+}
 function describe() {
   const sty = (o) => (o.ds === 1 ? ' (gestrichelt)' : o.ds === 2 ? ' (gepunktet)' : '');
-  const out = [];
+  const out = [], seen = new Set();
   for (const o of S.objs) {
     if (o.t === 'seg') {
       const a = ptName(o.a), b = ptName(o.b), len = fmtCm(dist(o.a, o.b));
@@ -1081,7 +1128,15 @@ function describe() {
       if (o.def) continue;   // automatisch benannte Streckenenden/Mittelpunkte: stehen schon bei ihrem Objekt
       const host = S.objs.find((q) => q.t === 'seg' && segDist(o.p, q.a, q.b) < 0.6 && dist(o.p, q.a) > 0.6 && dist(o.p, q.b) > 0.6);
       const hn = host && ptName(host.a) && ptName(host.b) ? ` auf der Strecke [${ptName(host.a)}${ptName(host.b)}]` : host ? ' auf einer Strecke' : '';
-      if (o.isx) { out.push(`Markiere den Schnittpunkt ${o.label}.`); continue; }
+      if (o.isx) {
+        const par = o.src && o.src.map(byId);
+        if (par && par.every(Boolean)) {   // Elternobjekte noch vorhanden: Schnittpunkte desselben Paares in einem Satz nennen
+          const key = o.src.join('-'); if (seen.has(key)) continue; seen.add(key);
+          const names = S.objs.filter((q) => q.t === 'pt' && q.isx && q.src && q.src.join('-') === key).map((q) => q.label);
+          out.push(`Markiere ${names.length > 1 ? 'die Schnittpunkte' : 'den Schnittpunkt'} ${names.join(' und ')} ${parentsText(par, names.length > 1)}.`);
+        } else out.push(`Markiere den Schnittpunkt ${o.label}.`);
+        continue;
+      }
       out.push(o.label ? `Markiere den Punkt ${o.label}${hn}.` : `Markiere einen Punkt${hn}.`);
     } else if (o.t === 'circ') {
       const m = ptName(o.m);
@@ -1101,12 +1156,28 @@ function renderDesc() {
   const items = describe(); box.textContent = '';
   $('descEmpty').hidden = items.length > 0;
   items.forEach((t) => { const li = document.createElement('li'); li.textContent = t; box.appendChild(li); });
+  if (docked() && box.lastChild) { box.lastChild.classList.add('last'); $('descPanel').scrollTop = $('descPanel').scrollHeight; }   // Seitenleiste: zum neuesten Schritt scrollen
+}
+/** Seitenleiste: fest 280 px rechts, die Zeichenfläche wird schmaler (unter 700 px Fensterbreite bleibt es beim schwebenden Fenster) */
+const docked = () => S.descDock && !$('descPanel').hidden && window.innerWidth >= 700;
+function applyDock(shift = true) {
+  const d = docked(), was = app.classList.contains('docked');
+  app.classList.toggle('docked', d); $('descPanel').classList.toggle('dock', d);
+  $('btnDescDock').textContent = S.descDock ? 'Lösen' : 'Anheften';
+  $('btnDescDock').title = S.descDock ? 'Als schwebendes Fenster anzeigen' : 'Als feste Seitenleiste rechts anheften';
+  if (d !== was) { if (shift) S.view.ox += (d ? -DOCK_W : DOCK_W) / 2; resize(); }   // Bildmitte bleibt an ihrer Stelle
+  renderDesc();
 }
 function descText() {
   const items = describe();
   return 'Konstruktionsbeschreibung\n\n' + (items.length ? items.map((t, i) => `${i + 1}. ${t}`).join('\n') : 'Noch nichts konstruiert.') + '\n\nErstellt mit MatheVisu · Schülerfirma Dispektrum\n';
 }
-function toggleDesc(on) { const p = $('descPanel'); p.hidden = on === undefined ? !p.hidden : !on; if (!p.hidden) { closeMenu(); renderDesc(); } }
+function toggleDesc(on) {
+  const p = $('descPanel'); p.hidden = on === undefined ? !p.hidden : !on; S.descOpen = !p.hidden;
+  if (!p.hidden) closeMenu();
+  applyDock(); persist();
+}
+function toggleDock() { S.descDock = !S.descDock; applyDock(); persist(); }
 async function copyDesc() {
   try { await navigator.clipboard.writeText(descText()); toast('Beschreibung kopiert'); } catch (e) { toast('Kopieren nicht erlaubt – nutze „Als Textdatei speichern“'); }
 }
@@ -1144,7 +1215,7 @@ const toolHints = {
   frame: 'Rechteck aufziehen = Druckbereich für PDF, PNG und Kopieren · Ecken ziehen ändert die Größe',
 };
 function setTool(t) {
-  S.tool = t; live = null; if (t !== 'select') S.sel = -1; if (t !== 'lasso') clearLasso();
+  S.tool = t; live = null; hoverSnap = null; if (t !== 'select') S.sel = -1; if (t !== 'lasso') clearLasso();
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
   if (t === 'angle') angleHint(); else hint(toolHints[t], ['arc', 'trim', 'select', 'inter', 'frame', 'lasso'].includes(t));
   persist(); draw();
@@ -1203,6 +1274,7 @@ $('btnDesc').onclick = () => toggleDesc(true);
 $('btnDescSave').onclick = () => saveBlob(new Blob([descText()], { type: 'text/plain;charset=utf-8' }), `MatheVisu_Beschreibung_${stamp()}.txt`);
 $('btnDescCopy').onclick = copyDesc;
 $('btnDescClose').onclick = () => toggleDesc(false);
+$('btnDescDock').onclick = toggleDock;
 $('btnPresent').onclick = () => presenting(true);
 $('exitPresent').onclick = () => presenting(false);
 $('btnFull').onclick = toggleFullscreen;
@@ -1236,7 +1308,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'q' || k === 'Q') rotateGeo(e.shiftKey ? 15 : 1);
   else if (k === 'e' || k === 'E') rotateGeo(e.shiftKey ? -15 : -1);
   else if (k.startsWith('Arrow')) { const st = e.shiftKey ? 10 : 1; if (k === 'ArrowLeft') S.geo.x -= st; if (k === 'ArrowRight') S.geo.x += st; if (k === 'ArrowUp') S.geo.y -= st; if (k === 'ArrowDown') S.geo.y += st; persist(); draw(); }
-  else if (k === 'Escape') { live = null; S.sel = -1; clearLasso(); $('hint').hidden = true; closeMenu(); $('descPanel').hidden = true; presenting(false); draw(); }
+  else if (k === 'Escape') { live = null; S.sel = -1; clearLasso(); $('hint').hidden = true; closeMenu(); if (!docked()) toggleDesc(false); presenting(false); draw(); }   // die angeheftete Seitenleiste bleibt; <I> blendet sie aus
   else used = false;
   if (used) e.preventDefault();
 });
@@ -1245,6 +1317,7 @@ document.addEventListener('keydown', (e) => {
 $('btnStart').addEventListener('click', () => {
   $('splash').hidden = true; app.hidden = false;
   const fresh = FRESH;
+  if (S.descDock && S.descOpen) { $('descPanel').hidden = false; applyDock(false); }   // angeheftete Seitenleiste war beim letzten Mal offen
   resize(); if (fresh || !S.view.k || !S.view.ox) { fitView(); } draw();
   if (!fresh && S.objs.length) toast('Letzte Konstruktion wiederhergestellt');
   if (!isInstalledApp() && canFullscreen() && matchMedia('(pointer: coarse)').matches) toggleFullscreen();
@@ -1255,8 +1328,8 @@ setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thi
 $('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
 setBg(S.bg === 'camera' ? 'white' : S.bg);
 hist = [JSON.stringify(S.objs)]; hidx = 0; updUndo();
-$('hint').hidden = true;
+$('hint').hidden = true; applyDock(false);
 if (!canFullscreen() || isInstalledApp()) $('btnFull').hidden = true;
-window.addEventListener('resize', () => { if (!app.hidden) resize(); });
+window.addEventListener('resize', () => { if (!app.hidden) { resize(); applyDock(); } });
 logoImg.onload = () => { geoSprite = null; if (!app.hidden) draw(); };
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });

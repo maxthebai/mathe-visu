@@ -128,17 +128,17 @@
       <p><b>Maus (wie im CAD):</b> Mausrad = zoomen · Mausrad oder rechte Taste gedrückt halten = Ansicht verschieben · <kbd>Shift</kbd>+Mausrad über dem Geodreieck = drehen.</p>
       <p><b>Tablet:</b> zwei Finger auf freier Fläche = zoomen/verschieben.</p>
       <p><b>Bogen:</b> Mittelpunkt antippen, zum Startpunkt ziehen, dann den Bogen aufziehen. <b>Stutzen:</b> auf ein Stück tippen – es verschwindet bis zum nächsten Schnittpunkt. <b>Auswahl:</b> Objekt antippen, dann Farbe, Stärke oder Linienart wählen; einen Punkt antippen und ziehen verschiebt ihn – Strecken, Kreise und Bögen, die an ihm hängen, wandern mit. <b>Lasso:</b> Objekte frei umkreisen – innen ziehen verschiebt, eine Ecke ziehen vergrößert/verkleinert (Längen ändern sich mit), der runde Griff dreht (rastet bei 15°). Farbe, Strichstärke und Linienart wirken auf alle eingefangenen Objekte; „Kopie“ und „Löschen“ unter dem Rahmen. <b>Schnittpunkt:</b> zwei Linien, Kreise oder Bögen nacheinander antippen – der Schnittpunkt wird exakt berechnet und als S1, S2 … benannt. Liegt er nur auf der Verlängerung, wird er trotzdem angelegt. <b>Punktnamen:</b> Enden von Strecken, Mittelpunkte von Kreisen und Bögen sowie die Bogenenden bekommen automatisch Großbuchstaben (abschaltbar unter Optionen).</p>
-      <p><b>Linienart:</b> der Knopf neben der Strichstärke schaltet zwischen durchgezogen, gestrichelt und gepunktet um (<kbd>X</kbd>). <b>Konstruktionsbeschreibung:</b> im Menü oder mit <kbd>I</kbd> – listet alle Schritte der Reihe nach auf, als Text speicherbar.</p>
+      <p><b>Linienart:</b> der Knopf neben der Strichstärke schaltet zwischen durchgezogen, gestrichelt und gepunktet um (<kbd>X</kbd>). <b>Konstruktionsbeschreibung:</b> im Menü oder mit <kbd>I</kbd> – listet alle Schritte der Reihe nach auf, mit Punktnamen („Strecke [AB]“, „Schnittpunkte S1 und S2 der Kreisbögen um A und B“), als Text speicherbar. „Anheften“ zeigt sie als feste, 280 px breite Leiste rechts, die beim Konstruieren mitwächst und auch im Präsentationsmodus sichtbar bleibt; <kbd>I</kbd> blendet sie aus. <b>Einrasten:</b> beim Zeichnen zeigt ein gelber Ring mit dem Namen, an welchem Punkt (Punkte, Streckenenden, Mittelpunkte, Schnittpunkte) die Spitze einrastet; mit dem Finger ist der Fangradius größer.</p>
       <p><b>Druckbereich:</b> Rechteck aufziehen – PDF, PNG und Kopieren nehmen genau diesen Ausschnitt.</p>
       <p><b>Tasten:</b> <kbd>A</kbd> Auswahl · <kbd>O</kbd> Lasso · <kbd>V</kbd> Bewegen · <kbd>L</kbd> Linie · <kbd>S</kbd> Stift · <kbd>P</kbd> Punkt · <kbd>K</kbd> Zirkel · <kbd>B</kbd> Bogen · <kbd>W</kbd> Winkel · <kbd>R</kbd> Radierer · <kbd>T</kbd> Stutzen · <kbd>N</kbd> Schnittpunkt · <kbd>D</kbd> Druckbereich · <kbd>G</kbd> Geodreieck · <kbd>M</kbd> Maße · <kbd>X</kbd> Linienart · <kbd>I</kbd> Beschreibung · <kbd>Entf</kbd> Auswahl/Lasso löschen · <kbd>Strg</kbd>+<kbd>C</kbd> Kopieren · <kbd>Strg</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd></p>
     </details>
-    <p class="hint brand">MatheVisu · Schülerfirma Dispektrum · v1.5 · <a href="impressum.html">Impressum &amp; Datenschutz</a></p>
+    <p class="hint brand">MatheVisu · Schülerfirma Dispektrum · v1.6 · <a href="impressum.html">Impressum &amp; Datenschutz</a></p>
   </aside>
 
   <!-- Konstruktionsbeschreibung -->
   <aside id="descPanel" class="panel" hidden>
-    <header><h2>Konstruktionsbeschreibung</h2><button class="x" id="btnDescClose" aria-label="Schließen">✕</button></header>
-    <p class="hint">Alle Schritte in der Reihenfolge, in der sie gezeichnet wurden. Die Liste wächst mit der Konstruktion mit.</p>
+    <header><h2>Konstruktionsbeschreibung</h2><button class="chip" id="btnDescDock" title="Als feste Seitenleiste rechts anheften">Anheften</button><button class="x" id="btnDescClose" aria-label="Schließen">✕</button></header>
+    <p class="hint">Alle Schritte in der Reihenfolge, in der sie gezeichnet wurden. Die Liste wächst mit der Konstruktion mit. „Anheften“ zeigt sie dauerhaft als schmale Leiste rechts – <kbd>I</kbd> blendet sie aus.</p>
     <ol id="descList" class="desc-list"></ol>
     <p id="descEmpty" class="hint">Noch nichts konstruiert.</p>
     <button class="row-btn" id="btnDescSave">Als Textdatei speichern (.txt)</button>
