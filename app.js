@@ -12,7 +12,8 @@ const S = {
   geo: { x: 0, y: 0, deg: 0, on: true },
   view: { k: 4, ox: 0, oy: 0 },     // Bildschirm = Welt * k + o
   tool: 'line', color: 'ink', thick: false, dash: 0, measure: true,
-  bg: 'white', snap: true, labels: true, geoPdf: false, compass: true,
+  bg: 'grid', bgV: 1, snap: true, labels: true, geoPdf: false, compass: true,   // bgV: Stand der Hintergrund-Vorgabe (1 = kariert)
+  segEnds: true, arcEnds: true,     // Endpunkte von Strecken bzw. Bögen anzeigen
   frame: null,                      // Druckbereich in Weltkoordinaten {x,y,w,h}
   sel: -1, copyTransparent: true,
   nid: 0,                           // Zähler für stabile Objekt-IDs (zählt nur hoch)
@@ -52,7 +53,7 @@ const colorOf = (c) => (c === 'ink' ? inkColor() : c);
 function snapCandidates() {
   const out = [], add = (p) => out.push({ p });
   for (const o of S.objs) {
-    if (o.t === 'pt') out.push({ p: o.p, pt: o });
+    if (o.t === 'pt') { if (!o.off) out.push({ p: o.p, pt: o }); }
     else if (o.t === 'seg') { add(o.a); add(o.b); }
     else if (o.t === 'circ') add(o.m);
     else if (o.t === 'ang') add(o.v);
@@ -64,7 +65,7 @@ const snapPx = () => (ptype === 'mouse' ? SNAP_PX : SNAP_PX_TOUCH);
 function nearestPoint(w, px = snapPx(), skip = null) {
   let best = null, bd = px / S.view.k;
   for (const c of snapCandidates()) { if (skip && skip.some((q) => dist(c.p, q) < 0.6)) continue; const d = dist(w, c.p); if (d < bd) { bd = d; best = c; } }
-  if (best && !best.pt) best.pt = S.objs.find((o) => o.t === 'pt' && dist(o.p, best.p) < 0.6);   // liegt dort ein benannter Punkt, wird er mitgeliefert (kein Doppelpunkt)
+  if (best && !best.pt) best.pt = ptAt(best.p);   // liegt dort ein benannter Punkt, wird er mitgeliefert (kein Doppelpunkt)
   return best;
 }
 function nearEdge(w, px = SNAP_PX) {
@@ -85,10 +86,10 @@ function snap(w, { segs = false } = {}) {
   }
   return { p: w };
 }
-/** Nächster freier Großbuchstabe (A, B, C … Z, A1, B1 …); „S“ bleibt den Schnittpunkten S1, S2 … vorbehalten */
+/** Nächster freier Großbuchstabe (A, B, C … Z, A1, B1 …); „S“ bleibt den Schnittpunkten S1, S2 … und „B1, B2 …“ den Bögen vorbehalten */
 function nextLabel() {
   const used = new Set(S.objs.filter((o) => o.t === 'pt').map((o) => o.label));
-  for (let n = 0; ; n++) for (let i = 0; i < 26; i++) { const l = String.fromCharCode(65 + i) + (n ? n : ''); if (!used.has(l) && !/^S\d*$/.test(l)) return l; }
+  for (let n = 0; ; n++) for (let i = 0; i < 26; i++) { const l = String.fromCharCode(65 + i) + (n ? n : ''); if (!used.has(l) && !/^S\d*$|^B\d+$/.test(l)) return l; }
 }
 /** Schnittpunkte heißen immer S1, S2, S3 … (fortlaufend) */
 function nextInterLabel() {
@@ -96,11 +97,56 @@ function nextInterLabel() {
   for (const o of S.objs) { const m = o.t === 'pt' && /^S(\d+)$/.exec(o.label || ''); if (m) n = Math.max(n, +m[1]); }
   return 'S' + (n + 1);
 }
-/** Definierende Punkte eines neuen Objekts (Streckenenden, Kreis-/Bogenmittelpunkt, Bogenenden) bekommen einen Namen, falls dort noch kein Punkt liegt */
+/** Bögen heißen B1, B2, B3 …, ihre Endpunkte B1a und B1b */
+function nextArcLabel() {
+  let n = 0;
+  for (const o of S.objs) { const m = /^B(\d+)[ab]?$/.exec(o.label || ''); if (m) n = Math.max(n, +m[1]); }
+  return 'B' + (n + 1);
+}
+const ptAt = (p) => S.objs.find((q) => q.t === 'pt' && !q.off && dist(q.p, p) < 0.6);
+/** Definierende Punkte eines neuen Objekts (Streckenenden, Kreis-/Bogenmittelpunkt, Bogenenden) anlegen, falls dort noch kein Punkt liegt. Den Namen vergibt nameVisible() */
 function nameDefPoints(...ps) {
   if (!S.labels) return;
-  for (const p of ps) if (!S.objs.some((q) => q.t === 'pt' && dist(q.p, p) < 0.6)) S.objs.push({ t: 'pt', p: { x: p.x, y: p.y }, label: nextLabel(), c: S.color, def: true });
+  for (const p of ps) if (!ptAt(p)) S.objs.push({ t: 'pt', p: { x: p.x, y: p.y }, label: '', c: S.color, def: true });
 }
+/** Wovon ist p ein definierender Punkt? */
+function rolesAt(p) {
+  const r = { seg: false, arc: false, mid: false }, at = (q) => dist(q, p) < 0.6;
+  for (const o of S.objs) {
+    if (o.t === 'seg') { if (at(o.a) || at(o.b)) r.seg = true; }
+    else if (o.t === 'circ') { if (at(o.m)) r.mid = true; }
+    else if (o.t === 'arc') { if (at(o.m)) r.mid = true; if (at(arcPt(o, 0)) || at(arcPt(o, 1))) r.arc = true; }
+  }
+  return r;
+}
+/** Automatisch angelegte Endpunkte, die laut Einstellung nicht gezeichnet werden. Sie bleiben vorhanden (Einrasten, Verschieben); Mittelpunkte und selbst gesetzte Punkte sind nie betroffen */
+function hiddenPts() {
+  const h = new Set(); if (S.segEnds && S.arcEnds) return h;
+  for (const o of S.objs) if (o.t === 'pt' && o.def) {
+    const r = rolesAt(o.p);
+    if (!r.mid && (r.seg || r.arc) && !(r.seg && S.segEnds) && !(r.arc && S.arcEnds)) h.add(o);
+  }
+  return h;
+}
+/** Sichtbare, noch namenlose Punkte benennen. Ausgeblendete bekommen keinen Namen, damit in A, B, C … keine Lücken entstehen */
+function nameVisible() {
+  if (!S.labels || !S.objs.some((o) => o.def && !o.label)) return;
+  const h = hiddenPts();
+  for (const o of S.objs) if (o.def && !o.label && !h.has(o)) o.label = arcEndLabel(o.p) || nextLabel();
+}
+function arcEndLabel(p) {
+  for (const o of S.objs) if (o.t === 'arc' && o.label) for (const t of [0, 1]) {
+    const l = o.label + 'ab'[t]; if (dist(arcPt(o, t), p) < 0.6 && !S.objs.some((q) => q.label === l)) return l;
+  }
+  return null;
+}
+/** Löschen: ausgeblendete Endpunkte verschwinden mit ihrem Objekt, statt danach plötzlich sichtbar zu werden */
+function removing(fn) {
+  const h = hiddenPts(); fn();
+  if (h.size) S.objs = S.objs.filter((o) => { if (!h.has(o)) return true; const r = rolesAt(o.p); return r.seg || r.arc || r.mid; });
+}
+/** Ausgeblendeten Endpunkt zu einem normalen, sichtbaren Punkt machen */
+function promotePt(o) { delete o.def; if (!o.label && S.labels) o.label = arcEndLabel(o.p) || nextLabel(); }
 
 /** Stabile Objekt-ID (wird beim ersten Bedarf vergeben und mitgespeichert). Anders als die Listenposition ändert sie sich durch Löschen, Stutzen oder Rückgängig nicht */
 function idOf(o) {
@@ -116,12 +162,14 @@ let rev = 0;         // zählt bei jeder Änderung der Konstruktion hoch (macht 
 function snapshot() { const old = new Map((hist[hidx] || []).map((t) => [t, t])); return S.objs.map((o) => { const t = JSON.stringify(o); return old.get(t) || t; }); }
 const fromSnapshot = (h) => JSON.parse('[' + h.join(',') + ']');
 function record() {
+  S.objs = S.objs.filter((o) => !o.off || (o.src && o.src.every(byId)));   // ausgeblendete Schnittpunkte ohne Elternobjekte entfernen
+  nameVisible();
   const snap = snapshot(); rev++;
   hist = hist.slice(0, hidx + 1); hist.push(snap); if (hist.length > 200) hist.shift(); hidx = hist.length - 1;
   updUndo(); persist(); renderDesc();
 }
-function undo() { S.sel = -1; clearLasso(); if (hidx > 0) { hidx--; S.objs = fromSnapshot(hist[hidx]); rev++; updUndo(); persist(); renderDesc(); draw(); } }
-function redo() { S.sel = -1; clearLasso(); if (hidx < hist.length - 1) { hidx++; S.objs = fromSnapshot(hist[hidx]); rev++; updUndo(); persist(); renderDesc(); draw(); } }
+function undo() { S.sel = -1; clearLasso(); if (hidx > 0) { hidx--; S.objs = fromSnapshot(hist[hidx]); nameVisible(); rev++; updUndo(); persist(); renderDesc(); draw(); } }
+function redo() { S.sel = -1; clearLasso(); if (hidx < hist.length - 1) { hidx++; S.objs = fromSnapshot(hist[hidx]); nameVisible(); rev++; updUndo(); persist(); renderDesc(); draw(); } }
 function updUndo() { $('btnUndo').disabled = hidx <= 0; $('btnRedo').disabled = hidx >= hist.length - 1; }
 const KEY = 'mathevisu.v1';
 /** Speichern kurz aufschieben: Mausrad und Drehen rufen es sehr oft auf. Beim Verlassen der Seite wird sofort gespeichert */
@@ -133,12 +181,12 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 function persistNow() {
   clearTimeout(persistT); persistT = 0;
   try {
-    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, compass, frame, copyTransparent, nid, descDock, descOpen } = S;
-    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, compass, frame, copyTransparent, nid, descDock, descOpen }));
+    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, compass, segEnds, arcEnds, bgV, frame, copyTransparent, nid, descDock, descOpen } = S;
+    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'grid' : bg, snap, labels, geoPdf, compass, segEnds, arcEnds, bgV, frame, copyTransparent, nid, descDock, descOpen }));
   } catch (e) { }
 }
 function restore() {
-  try { const o = JSON.parse(localStorage.getItem(KEY) || 'null'); if (o) Object.assign(S, o, { geo: { ...S.geo, ...(o.geo || {}) } }); } catch (e) { }
+  try { const o = JSON.parse(localStorage.getItem(KEY) || 'null'); if (o) { Object.assign(S, o, { geo: { ...S.geo, ...(o.geo || {}) } }); if (!o.bgV && S.bg === 'white') S.bg = 'grid'; /* früher war Weiß vorgegeben: einmalig auf kariert umstellen */ } } catch (e) { }
 }
 
 /* ---------- Zeichnen ---------- */
@@ -160,7 +208,7 @@ function drawNow() {
   const paint = (c, pw, ph, pv) => render(c, pw, ph, pv, { geo: false, live: false, px: 1, bgFill: S.bg !== 'camera', sel: S.sel, lsel });
   // Ausgewähltes und gerade veränderte Objekte immer direkt zeichnen
   const direct = S.sel >= 0 || lsel || (act && ['ptmove', 'erase', 'lassoxf'].includes(act.kind));
-  if (!drawLayer(objLayer, direct ? null : [rev, S.objs.length, S.bg, S.measure, size].join(), v, dpr, paint)) paint(ctx, w, h, v);
+  if (!drawLayer(objLayer, direct ? null : [rev, S.objs.length, S.bg, S.measure, S.segEnds, S.arcEnds, size].join(), v, dpr, paint)) paint(ctx, w, h, v);
   if (live) drawLive(ctx, v, 1);
   if (S.geo.on) {
     const moving = act && (act.kind === 'geo' || act.kind === 'rot' || (act.kind === 'two' && act.geo));
@@ -208,7 +256,9 @@ function render(c, w, h, v, o) {
     if (S.bg === 'grid') drawGrid(c, w, h, v, px);
   }
   // Objekte
+  const hid = hiddenPts();
   S.objs.forEach((ob, i) => {
+    if (ob.off || (hid.has(ob) && i !== o.sel)) return;
     if (i === o.sel || (o.lsel && o.lsel.has(i))) { c.save(); c.shadowColor = '#F8B933'; c.shadowBlur = 14 * px; drawObj(c, { ...ob, thick: true }, v, px); drawObj(c, { ...ob, thick: true }, v, px); c.restore(); }
     drawObj(c, ob, v, px);
   });
@@ -273,8 +323,9 @@ function drawObj(c, ob, v, px) {
     const m = toScreen(ob.m, v);
     c.lineWidth = lw(ob, px); c.beginPath(); c.arc(m.x, m.y, ob.r * v.k, ob.a0, ob.a0 + ob.sw, ob.sw < 0); c.stroke();
     c.beginPath(); c.arc(m.x, m.y, 2.5 * px, 0, Math.PI * 2); c.fill();
+    const mid = ob.a0 + ob.sw / 2, rr = ob.r * v.k;
+    if (ob.label) { const q = ob.a0 + ob.sw * 0.25; label(c, ob.label, m.x + Math.cos(q) * (rr - 20 * px), m.y + Math.sin(q) * (rr - 20 * px), col, px, 18); }   // Name innen und nicht in der Mitte: dort stehen die Maße und kreuzen sich Bögen meistens
     if (S.measure) {
-      const mid = ob.a0 + ob.sw / 2, rr = ob.r * v.k;
       label(c, fmtCm(ob.r) + ' · ' + fmtDeg(Math.abs(ob.sw) * 180 / Math.PI), m.x + Math.cos(mid) * (rr + 22 * px), m.y + Math.sin(mid) * (rr + 22 * px), col, px, 14);
     }
   }
@@ -577,7 +628,7 @@ function arcSnapSweep(w) {
 function finishArc() {
   const { m, r, a0, sw } = live; live = null; $('hint').hidden = true;
   if (Math.abs(sw) >= 2 * Math.PI - 1e-6) { S.objs.push({ t: 'circ', m, r, c: S.color, thick: S.thick, ds: S.dash }); nameDefPoints(m); }
-  else { const o = { t: 'arc', m, r, a0, sw, c: S.color, thick: S.thick, ds: S.dash }; S.objs.push(o); nameDefPoints(m, arcPt(o, 0), arcPt(o, 1)); }
+  else { const o = { t: 'arc', m, r, a0, sw, label: S.labels ? nextArcLabel() : '', c: S.color, thick: S.thick, ds: S.dash }; S.objs.push(o); nameDefPoints(m, arcPt(o, 0), arcPt(o, 1)); }
   record(); draw();
 }
 
@@ -614,10 +665,11 @@ function trimAt(w) {
   const i = hitIndex(w, 18, (q) => q.t !== 'pt');   // die benannten Punkte an den Enden sollen das Stutzen nicht abfangen
   if (i < 0) { toast('Tippe direkt auf eine Linie, einen Kreis oder Bogen'); return; }
   const o = S.objs[i], g = geomOf(o);
-  if (!g) { S.objs.splice(i, 1); record(); draw(); return; }
+  if (!g) { removing(() => S.objs.splice(i, 1)); record(); draw(); return; }
   const pts = [];
   S.objs.forEach((p, j) => { if (j === i) return; const h = geomOf(p); if (h) pts.push(...intersections(g, h)); });
   const keep = { c: o.c, thick: o.thick, ds: o.ds }; let pieces = [];
+  if (o.id) for (const q of S.objs) if (q.isx && q.src && q.src.includes(o.id) && q.src.every(byId)) { initInter(q); q.ext = true; }   // Schnittpunkte bleiben auch dann, wenn ihr Stück weggeschnitten wird
   const EPS = 1e-6;
   if (o.t === 'seg' || o.t === 'arc') {
     const par = (p) => (o.t === 'seg' ? projParam(p, o.a, o.b).t / dist(o.a, o.b) : arcParam(o, p));
@@ -639,7 +691,10 @@ function trimAt(w) {
       pieces.push({ t: 'arc', m: o.m, r: o.r, a0: next, sw: 2 * Math.PI - gap, ...keep });
     }
   }
-  S.objs.splice(i, 1, ...pieces.filter((p) => (p.t === 'seg' ? dist(p.a, p.b) > 0.05 : Math.abs(p.sw) * p.r > 0.05)));
+  pieces = pieces.filter((p) => (p.t === 'seg' ? dist(p.a, p.b) > 0.05 : Math.abs(p.sw) * p.r > 0.05));
+  let nb = +nextArcLabel().slice(1);
+  pieces.forEach((p, n) => { if (!n && o.id) p.id = o.id; if (p.t === 'arc') p.label = !n && o.label ? o.label : S.labels ? 'B' + nb++ : ''; });   // das erste Stück bleibt „dasselbe“ Objekt
+  removing(() => S.objs.splice(i, 1, ...pieces));
   S.sel = -1; record(); draw();
 }
 const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
@@ -655,19 +710,62 @@ const same = (q, p) => dist(q, p) < 0.6;
 /** Alles außer Bögen, was an der Stelle p hängt: [Objekt, Feld] */
 function refsAt(p) {
   const refs = [], keys = { pt: ['p'], seg: ['a', 'b'], circ: ['m'], ang: ['v', 'a', 'b'] };
-  for (const o of S.objs) for (const k of keys[o.t] || []) if (same(o[k], p)) refs.push([o, k]);
+  for (const o of S.objs) if (!o.off) for (const k of keys[o.t] || []) if (same(o[k], p)) refs.push([o, k]);
   return refs;
+}
+/* Schnittpunkte folgen ihren beiden Elternobjekten (src). bi: welcher der höchstens zwei Schnittpunkte (Reihenfolge bleibt beim Bewegen gleich),
+ * ext: liegt auf der Verlängerung, off: zurzeit kein Schnitt vorhanden – der Punkt ist ausgeblendet und kommt von selbst wieder */
+const interParents = (o) => { const ps = o.isx && o.src ? o.src.map(byId) : []; return ps.length === 2 && ps.every((q) => q && geomOf(q)) ? ps : null; };
+const onObj = (o, p) => (o.t === 'seg' ? segDist(p, o.a, o.b) < 0.05 : o.t === 'circ' || arcParam(o, p) !== null || dist(arcPt(o, 0), p) < 0.05 || dist(arcPt(o, 1), p) < 0.05);
+function initInter(o) {
+  const ps = interParents(o); if (!ps || o.bi !== undefined) return;
+  const pts = intersections(geomOf(ps[0]), geomOf(ps[1]), true); let bi = 0;
+  pts.forEach((p, n) => { if (dist(p, o.p) < dist(pts[bi], o.p)) bi = n; });
+  o.bi = bi; if (!ps.every((q) => onObj(q, o.p))) o.ext = true;
+}
+/** Vor dem Bewegen festhalten, was an welchem Schnittpunkt hängt (als Objektnummern – das Lasso tauscht die Objekte beim Ziehen aus) */
+function startInter(except = null) {
+  const ix = new Map(S.objs.map((o, i) => [o, i])), out = [];
+  const refs = (p, no) => refsAt(p).filter(([o]) => !no.includes(o)).map(([o, k]) => [ix.get(o), k]);
+  for (const o of S.objs) {
+    const ps = o !== except && interParents(o); if (!ps) continue;
+    initInter(o);
+    const arcs = [];
+    for (const q of S.objs) if (q.t === 'arc' && !ps.includes(q)) {
+      const t = same(q.m, o.p) ? -1 : same(arcPt(q, 0), o.p) ? 0 : same(arcPt(q, 1), o.p) ? 1 : null;
+      if (t !== null) arcs.push({ i: ix.get(q), t, e: [0, 1].map((n) => (n === t ? [] : refs(arcPt(q, n), [o, ...ps]))) });
+    }
+    out.push({ i: ix.get(o), par: ps.map((q) => ix.get(q)), refs: refs(o.p, [o, ...ps]), arcs });
+  }
+  return out;
+}
+/** Schnittpunkte neu berechnen; Strecken, Kreise und Bögen, die an ihnen hängen, wandern mit. Zwei Durchgänge, falls Schnittpunkte voneinander abhängen */
+function solveInter(list) {
+  for (let n = 0; n < 2; n++) for (const d of list) {
+    const o = S.objs[d.i], ps = d.par.map((i) => S.objs[i]), pts = intersections(geomOf(ps[0]), geomOf(ps[1]), true), p = pts[Math.min(o.bi, pts.length - 1)];
+    if (!p || (!o.ext && !ps.every((q) => onObj(q, p)))) { o.off = true; continue; }
+    delete o.off; o.p = { x: p.x, y: p.y };
+    for (const [i, k] of d.refs) S.objs[i][k] = { x: p.x, y: p.y };
+    for (const a of d.arcs) {
+      const q = S.objs[a.i];
+      if (a.t < 0) q.m = { x: p.x, y: p.y }; else { q.r = Math.max(1, dist(q.m, p)); turnArcEnd(q, a.t, p); }
+      a.e.forEach((refs, t) => { const z = arcPt(q, t); for (const [i, k] of refs) S.objs[i][k] = { x: z.x, y: z.y }; });
+    }
+  }
 }
 /** Punkt per Auswahl verschieben: alles, was an dieser Stelle hängt, wandert mit (Streckenenden, Mittelpunkte, Winkelpunkte, Bogenenden).
  *  Bogenende: der Mittelpunkt bleibt fest, Öffnungswinkel und Radius folgen. Bogenmittelpunkt: der ganze Bogen samt Endpunkten wandert mit. */
 function startPtMove(i, w) {
-  const p0 = { ...S.objs[i].p }, arcs = S.objs.filter((o) => o.t === 'arc');
+  const pt = S.objs[i], p0 = { ...pt.p }, arcs = S.objs.filter((o) => o.t === 'arc'), par = interParents(pt);
+  if (par && !par.every((o) => (o.t === 'seg' ? same(o.a, p0) || same(o.b, p0) : o.t === 'arc' && (same(arcPt(o, 0), p0) || same(arcPt(o, 1), p0))))) {   // Ausnahme: beide Objekte enden hier (Ecke)
+    selectAt(w, i); hint(`${pt.label || 'Der Schnittpunkt'} wandert mit seinen beiden Objekten mit – verschiebe diese`, true); return;
+  }
   const ends = [];
   for (const o of arcs) for (const t of [0, 1]) if (same(arcPt(o, t), p0)) {
     const q = arcPt(o, 1 - t);   // das andere Ende rückt mit, wenn sich der Radius ändert – außer dort hängt noch ein Bogen, dann bleibt der Radius fest
     ends.push({ o, t, r0: o.r, others: refsAt(q), locked: arcs.some((n) => n !== o && [n.m, arcPt(n, 0), arcPt(n, 1)].some((z) => same(z, q))) });
   }
-  const a = { kind: 'ptmove', i, p0, w0: w, refs: refsAt(p0), ends, cur: p0, moved: false, s0: toScreen(w) };
+  const a = { kind: 'ptmove', i, p0, w0: w, refs: refsAt(p0), ends, cur: p0, moved: false, s0: toScreen(w), inter: startInter(pt) };
   if (arcs.some((o) => same(o.m, p0)) || ends.filter((e) => e.locked).length > 1) {   // Mittelpunkt, oder durch mehrere Bögen festgelegt: alles über Bögen Verbundene starr mitnehmen
     const locs = [p0], group = new Set();
     for (let n = 0; n < locs.length; n++) for (const o of arcs) {
@@ -713,6 +811,7 @@ function movePt(w) {
     if (n !== e || np) { if (!n.locked) n.o.r = Math.max(1, dist(n.o.m, p)); turnArcEnd(n.o, n.t, p); }
     const q = arcPt(n.o, 1 - n.t); for (const [o, k] of n.others) o[k] = { x: q.x, y: q.y };
   }
+  solveInter(a.inter);
   const l = S.objs[a.i].label || '';
   hint(e ? `Punkt ${l} · r = ${fmtCm(e.o.r)} · ${fmtDeg(Math.abs(e.o.sw) * 180 / Math.PI)}` : `Punkt ${l} verschieben`); draw();
 }
@@ -730,17 +829,17 @@ function interAt(w) {
   if (!pts.length) { toast('Diese beiden Objekte schneiden sich nicht'); return; }
   const made = [], had = [], src = [idOf(S.objs[S.sel]), idOf(S.objs[i])];   // Elternobjekte über stabile IDs merken
   for (const p of pts) {
-    const ex = S.objs.find((q) => q.t === 'pt' && dist(q.p, p) < 0.6);
-    if (ex) { had.push(ex.label || 'Punkt'); continue; }
+    const ex = ptAt(p);
+    if (ex) { if (hiddenPts().has(ex)) { promotePt(ex); made.push(ex.label || 'Punkt'); continue; } had.push(ex.label || 'Punkt'); continue; }
     const label = nextInterLabel(); made.push(label);
-    S.objs.push({ t: 'pt', p: { x: p.x, y: p.y }, label, c: S.color, isx: true, src });
+    const o = { t: 'pt', p: { x: p.x, y: p.y }, label, c: S.color, isx: true, src }; S.objs.push(o); initInter(o);
   }
   S.sel = -1; hint(toolHints.inter, true);
   if (made.length) { record(); toast((made.length > 1 ? 'Schnittpunkte ' : 'Schnittpunkt ') + made.join(' und ') + (ext ? ' (auf der Verlängerung)' : '')); }
   else toast('Der Schnittpunkt ist schon als ' + had.join(' und ') + ' vorhanden');
   draw();
 }
-function deleteSelected() { if (S.sel < 0) return; S.objs.splice(S.sel, 1); S.sel = -1; record(); draw(); }
+function deleteSelected() { if (S.sel < 0) return; removing(() => S.objs.splice(S.sel, 1)); S.sel = -1; record(); draw(); }
 
 /* ---------- Lasso (wie in Goodnotes): frei umkreisen, dann verschieben, skalieren, drehen ---------- */
 let lasso = null;   // { idx: [Objektnummern] }
@@ -748,7 +847,7 @@ const LASSO_PAD = 12, LASSO_ROT = 36;
 function clearLasso() { lasso = null; }
 /** Stützpunkte eines Objekts (Welt) – für Lasso-Treffer und Rahmen */
 function objSamples(o) {
-  if (o.t === 'pt') return [o.p];
+  if (o.t === 'pt') return o.off ? [] : [o.p];
   if (o.t === 'seg') return [o.a, lerp(o.a, o.b, 0.25), lerp(o.a, o.b, 0.5), lerp(o.a, o.b, 0.75), o.b];
   if (o.t === 'path') return o.pts;
   if (o.t === 'ang') return [o.v, o.a, o.b];
@@ -820,7 +919,7 @@ function startLasso(sp, w) {
     if (h) {
       const b = lassoBoxWorld(), cw = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]];
       const pivot = h.mode === 'scale' ? { x: cw[(h.ci + 2) % 4][0], y: cw[(h.ci + 2) % 4][1] } : { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
-      act = { kind: 'lassoxf', mode: h.mode, w0: w, s0: sp, pivot, orig: lasso.idx.map((i) => S.objs[i]), moved: false };
+      act = { kind: 'lassoxf', mode: h.mode, w0: w, s0: sp, pivot, inter: startInter(), orig: lasso.idx.map((i) => S.objs[i]), moved: false };
       return;
     }
     lasso = null;
@@ -845,6 +944,7 @@ function moveLasso(sp, w) {
     th = deg * Math.PI / 180; hint('Drehen · ' + fmtDeg(Math.abs(deg)));
   }
   lasso.idx.forEach((i, j) => { S.objs[i] = xfObj(a.orig[j], a.pivot, s, th, d); });
+  solveInter(a.inter);
   draw();
 }
 function endLasso(a) {
@@ -861,17 +961,20 @@ function endLasso(a) {
 }
 function deleteLasso() {
   if (!lasso) return;
-  const del = new Set(lasso.idx); S.objs = S.objs.filter((o, i) => !del.has(i)); lasso = null; record(); hint(toolHints.lasso, true); draw();
+  const del = new Set(lasso.idx); removing(() => { S.objs = S.objs.filter((o, i) => !del.has(i)); }); lasso = null; record(); hint(toolHints.lasso, true); draw();
 }
 /** Kopie 5 mm versetzt; benannte Punkte bekommen neue Namen */
 function dupLasso() {
   if (!lasso) return;
-  const start = S.objs.length;
+  const start = S.objs.length, names = {}, ids = {}; let nb = +nextArcLabel().slice(1);
+  for (const i of lasso.idx) { const o = S.objs[i]; if (o.t === 'arc' && o.label) names[o.label] = 'B' + nb++; }   // Bögen zuerst: ihre Endpunkte heißen danach
   for (const i of lasso.idx) {
-    const n = xfObj(S.objs[i], { x: 0, y: 0 }, 1, 0, { x: 5, y: 5 }); delete n.id; delete n.src;   // eine Kopie ist ein neues Objekt
-    if (n.t === 'pt' && n.label) n.label = /^S\d+$/.test(n.label) ? nextInterLabel() : nextLabel();
-    S.objs.push(n);
+    const n = xfObj(S.objs[i], { x: 0, y: 0 }, 1, 0, { x: 5, y: 5 }); delete n.id;   // eine Kopie ist ein neues Objekt
+    if (n.t === 'arc' && n.label) n.label = names[n.label];
+    if (n.t === 'pt' && n.label) { const m = /^(B\d+)([ab])$/.exec(n.label); n.label = /^S\d+$/.test(n.label) ? nextInterLabel() : m && names[m[1]] ? names[m[1]] + m[2] : nextLabel(); }
+    S.objs.push(n); if (S.objs[i].id) ids[S.objs[i].id] = n;
   }
+  for (const n of S.objs.slice(start)) if (n.src) { if (n.src.every((id) => ids[id])) n.src = n.src.map((id) => idOf(ids[id])); else delete n.src; }   // kopierte Schnittpunkte hängen an den kopierten Objekten
   lasso = { idx: lasso.idx.map((_, j) => start + j) }; record(); toast('Kopie eingefügt'); draw();
 }
 /** Farbe, Strichstärke, Linienart auf alle eingefangenen Objekte anwenden */
@@ -1042,7 +1145,7 @@ function endPtr(e) {
 board.addEventListener('pointerup', endPtr);
 board.addEventListener('contextmenu', (e) => e.preventDefault());
 board.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
-board.addEventListener('pointercancel', (e) => { if (act && act.kind === 'lassoxf') lasso.idx.forEach((i, j) => { S.objs[i] = act.orig[j]; }); rev++; live = null; act = null; rotating = false; ptrs.delete(e.pointerId); draw(); });
+board.addEventListener('pointercancel', (e) => { if (act && ['lassoxf', 'ptmove', 'erase'].includes(act.kind)) S.objs = fromSnapshot(hist[hidx]); rev++; live = null; act = null; rotating = false; ptrs.delete(e.pointerId); draw(); });
 
 function hover(sp, type) {
   if (type !== 'mouse') return;
@@ -1090,6 +1193,7 @@ function moveCircle(w) {
 function tapAction(tool, w) {
   if (tool === 'point') {
     const s = snap(w, { segs: true });
+    if (s.pt && hiddenPts().has(s.pt)) { promotePt(s.pt); record(); draw(); return; }
     if (s.pt) { toast(`Punkt ${s.pt.label || ''} gibt es schon`); return; }
     S.objs.push({ t: 'pt', p: s.p, label: S.labels ? nextLabel() : '', c: S.color }); record(); draw();
   } else if (tool === 'angle') {
@@ -1110,7 +1214,7 @@ function angleHint() {
 }
 /* Radierer */
 function hitTest(o, w, tol) {
-  if (o.t === 'pt') return dist(o.p, w) <= tol;
+  if (o.t === 'pt') return !o.off && dist(o.p, w) <= tol;
   if (o.t === 'seg') return segDist(w, o.a, o.b) <= tol;
   if (o.t === 'circ') return Math.abs(dist(o.m, w) - o.r) <= tol || dist(o.m, w) <= tol;
   if (o.t === 'arc') return (Math.abs(dist(o.m, w) - o.r) <= tol && arcParam(o, w) !== null) || dist(o.m, w) <= tol * 0.6;
@@ -1125,7 +1229,7 @@ function hitIndex(w, px = 16, filter = null) {
 }
 function eraseAt(w) {
   const tol = 14 / S.view.k; const before = S.objs.length;
-  S.objs = S.objs.filter((o) => !hitTest(o, w, tol));
+  if (S.objs.some((o) => hitTest(o, w, tol))) removing(() => { S.objs = S.objs.filter((o) => !hitTest(o, w, tol)); });
   if (S.objs.length !== before) S.sel = -1;
   return S.objs.length !== before;
 }
@@ -1258,16 +1362,21 @@ function openFile(f) {
 }
 
 /* ---------- Konstruktionsbeschreibung (Reihenfolge der Entstehung) ---------- */
-function ptName(p) { const o = S.objs.find((q) => q.t === 'pt' && q.label && dist(q.p, p) < 0.6); return o ? o.label : null; }
+let hidCache = { key: '', set: null };
+function ptName(p) {
+  const key = [rev, S.segEnds, S.arcEnds].join(); if (hidCache.key !== key) hidCache = { key, set: hiddenPts() };
+  const o = S.objs.find((q) => q.t === 'pt' && q.label && !q.off && dist(q.p, p) < 0.6 && !hidCache.set.has(q)); return o ? o.label : null;
+}
 /** „der Kreisbögen um A und B“ / „von Strecke [AB] und Kreis um C“ */
 function parentsText(par, many) {
   const kind = (o) => (o.t === 'seg' ? 'Strecke' : o.t === 'circ' ? 'Kreis' : 'Kreisbogen');
   const plural = { Strecke: 'Strecken', Kreis: 'Kreise', Kreisbogen: 'Kreisbögen' };
-  const nm = (o) => (o.t === 'seg' ? (ptName(o.a) && ptName(o.b) ? `[${ptName(o.a)}${ptName(o.b)}]` : '') : ptName(o.m) ? 'um ' + ptName(o.m) : '');
+  const nm = (o) => (o.t === 'seg' ? (ptName(o.a) && ptName(o.b) ? `[${ptName(o.a)}${ptName(o.b)}]` : '') : o.t === 'arc' && o.label ? o.label : ptName(o.m) ? 'um ' + ptName(o.m) : '');
   const [a, b] = par;
   if (kind(a) === kind(b)) {
     const ns = [nm(a), nm(b)];
     if (a.t === 'seg') return `von ${ns.every(Boolean) ? plural.Strecke + ' ' + ns.join(' und ') : 'zwei Strecken'}`;
+    if (a.t === 'arc' && a.label && b.label) return `der Kreisbögen ${ns.join(' und ')}`;
     const um = ns.every((n) => n.startsWith('um '));
     return `${many ? 'der' : 'von zwei'} ${plural[kind(a)]}${um ? ' um ' + ns.map((n) => n.slice(3)).join(' und ') : ''}`;
   }
@@ -1282,14 +1391,14 @@ function describe() {
       out.push(a && b ? `Zeichne die Strecke [${a}${b}] mit der Länge ${len}${sty(o)}.`
         : a || b ? `Zeichne von ${a || b} aus eine Strecke der Länge ${len}${sty(o)}.` : `Zeichne eine Strecke der Länge ${len}${sty(o)}.`);
     } else if (o.t === 'pt') {
-      if (o.def) continue;   // automatisch benannte Streckenenden/Mittelpunkte: stehen schon bei ihrem Objekt
+      if (o.def || o.off) continue;   // automatisch benannte Streckenenden/Mittelpunkte: stehen schon bei ihrem Objekt
       const host = S.objs.find((q) => q.t === 'seg' && segDist(o.p, q.a, q.b) < 0.6 && dist(o.p, q.a) > 0.6 && dist(o.p, q.b) > 0.6);
       const hn = host && ptName(host.a) && ptName(host.b) ? ` auf der Strecke [${ptName(host.a)}${ptName(host.b)}]` : host ? ' auf einer Strecke' : '';
       if (o.isx) {
         const par = o.src && o.src.map(byId);
         if (par && par.every(Boolean)) {   // Elternobjekte noch vorhanden: Schnittpunkte desselben Paares in einem Satz nennen
           const key = o.src.join('-'); if (seen.has(key)) continue; seen.add(key);
-          const names = S.objs.filter((q) => q.t === 'pt' && q.isx && q.src && q.src.join('-') === key).map((q) => q.label);
+          const names = S.objs.filter((q) => q.t === 'pt' && q.isx && !q.off && q.src && q.src.join('-') === key).map((q) => q.label);
           out.push(`Markiere ${names.length > 1 ? 'die Schnittpunkte' : 'den Schnittpunkt'} ${names.join(' und ')} ${parentsText(par, names.length > 1)}.`);
         } else out.push(`Markiere den Schnittpunkt ${o.label}.`);
         continue;
@@ -1300,7 +1409,7 @@ function describe() {
       out.push(`Zeichne einen Kreis${m ? ' um ' + m : ''} mit dem Radius r = ${fmtCm(o.r)}${sty(o)}.`);
     } else if (o.t === 'arc') {
       const m = ptName(o.m), e0 = ptName(arcPt(o, 0)), e1 = ptName(arcPt(o, 1));
-      out.push(`Zeichne einen Kreisbogen${m ? ' um ' + m : ''} mit dem Radius r = ${fmtCm(o.r)} und dem Öffnungswinkel ${fmtDeg(Math.abs(o.sw) * 180 / Math.PI)}${e0 && e1 ? ` von ${e0} nach ${e1}` : ''}${sty(o)}.`);
+      out.push(`Zeichne ${o.label ? 'den Kreisbogen ' + o.label : 'einen Kreisbogen'}${m ? ' um ' + m : ''} mit dem Radius r = ${fmtCm(o.r)} und dem Öffnungswinkel ${fmtDeg(Math.abs(o.sw) * 180 / Math.PI)}${e0 && e1 ? ` von ${e0} nach ${e1}` : ''}${sty(o)}.`);
     } else if (o.t === 'ang') {
       const a = ptName(o.a), v = ptName(o.v), b = ptName(o.b), val = fmtDeg(angleValue(o.v, o.a, o.b));
       out.push(a && v && b ? `Markiere den Winkel ∠${a}${v}${b} = ${val}.` : v ? `Markiere den Winkel mit dem Scheitel ${v}: ${val}.` : `Markiere einen Winkel von ${val}.`);
@@ -1348,7 +1457,7 @@ async function setBg(bg) {
     try {
       const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
       cam.srcObject = st; cam.hidden = false; await cam.play().catch(() => { });
-    } catch (e) { toast('Kamera nicht verfügbar'); setBg('white'); return; }
+    } catch (e) { toast('Kamera nicht verfügbar'); setBg('grid'); return; }
   } else if (cam.srcObject) { cam.srcObject.getTracks().forEach((t) => t.stop()); cam.srcObject = null; cam.hidden = true; }
   persist(); draw();
 }
@@ -1425,6 +1534,9 @@ $('btnMenu').onclick = () => { $('menu').hidden = !$('menu').hidden; };
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeMenu));
 $('optGeoPdf').onchange = (e) => { S.geoPdf = e.target.checked; persist(); };
 $('optCompass').onchange = (e) => { S.compass = e.target.checked; persist(); draw(); };
+for (const [id, key] of [['optSegEnds', 'segEnds'], ['optArcEnds', 'arcEnds']]) {
+  $(id).onchange = (e) => { S[key] = e.target.checked; S.sel = -1; nameVisible(); rev++; hist[hidx] = snapshot(); persist(); renderDesc(); draw(); };
+}
 $('optSnap').onchange = (e) => { S.snap = e.target.checked; persist(); };
 $('optLabels').onchange = (e) => { S.labels = e.target.checked; persist(); };
 $('optCopyTransp').onchange = (e) => { S.copyTransparent = e.target.checked; persist(); };
@@ -1483,8 +1595,8 @@ $('btnStart').addEventListener('click', () => {
 let FRESH = true; try { FRESH = !localStorage.getItem(KEY); } catch (e) { }
 try { restore(); } catch (e) { }
 setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thick); setDash(S.dash || 0, false); setMeasure(S.measure); setGeoOn(S.geo.on);
-$('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optCompass').checked = S.compass; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
-setBg(S.bg === 'camera' ? 'white' : S.bg);
+$('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optCompass').checked = S.compass; $('optSegEnds').checked = S.segEnds; $('optArcEnds').checked = S.arcEnds; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
+setBg(S.bg === 'camera' ? 'grid' : S.bg);
 hist = [snapshot()]; hidx = 0; updUndo();
 $('hint').hidden = true; applyDock(false);
 if (!canFullscreen() || isInstalledApp()) $('btnFull').hidden = true;
