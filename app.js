@@ -428,6 +428,7 @@ function geoOverlay(c, v, px, interactive, k, a, u) {
 /* ---------- Zirkel (Ansicht von oben) ---------- */
 const LEG = 110;             // Schenkellänge (mm)
 const TILT = 0.2;            // Blick fast senkrecht von oben: das Gelenk erscheint leicht neben der Linie Nadel–Stift
+const PEN = 11;              // so weit (mm) erscheint das hintere Stiftende neben der Spitze
 /** Zirkel zur laufenden Konstruktion: Nadel im Mittelpunkt, Stiftspitze auf dem Kreis, Gelenk und Griff darüber.
  *  Maßstäblich wie das Geodreieck, bei starkem Zoom aber begrenzt, damit er die Zeichnung nicht verdeckt */
 function drawCompass(c, v) {
@@ -458,12 +459,20 @@ function drawCompass(c, v) {
   // Nadelschenkel
   line(m, lerp(m, top, 0.16), Math.max(1.6, 0.7 * u), '#4a525b');
   taper(lerp(m, top, 0.12), top, 1.1 * u, 2.6 * u, STEEL, EDGE);
-  // Stiftschenkel mit eingespanntem Bleistift (Mine in der gewählten Farbe)
-  taper(lerp(e, top, 0.24), top, 1.3 * u, 2.6 * u, STEEL, EDGE);
-  taper(lerp(e, top, 0.1), lerp(e, top, 0.5), 1.8 * u, 2.1 * u, ['#d9980f', '#F8B933', '#ffdc8a', '#d9980f'], '#7a5608');
-  taper(e, lerp(e, top, 0.1), 0.3 * u, 1.8 * u, '#ecd2a4', '#7a5608');
-  taper(e, lerp(e, top, 0.035), 0.3 * u, 0.8 * u, colorOf(S.color), colorOf(S.color));
-  taper(lerp(e, top, 0.26), lerp(e, top, 0.33), 2.7 * u, 2.8 * u, ['#4a525b', '#8b949e', '#2b3138'], '#1a1a1a');
+  // Stiftschenkel; der Bleistift steht steil in der Klemme: von oben sieht man vor allem sein hinteres Ende, der Schaft ist stark verkürzt
+  const dl = dist(e, top) || 1, ax = { x: (top.x - e.x) / dl, y: (top.y - e.y) / dl }, pen = (d) => ({ x: e.x + ax.x * d * u, y: e.y + ax.y * d * u });
+  const YEL = ['#c98a0a', '#F8B933', '#ffdc8a', '#d9980f'], ink = colorOf(S.color);
+  taper(pen(PEN * 0.6), top, 1.5 * u, 2.6 * u, STEEL, EDGE);
+  taper(e, pen(PEN * 0.3), 0.3 * u, 1.7 * u, '#ecd2a4', '#7a5608');
+  taper(e, pen(PEN * 0.11), 0.3 * u, 0.8 * u, ink, ink);
+  taper(pen(PEN * 0.3), pen(PEN * 0.6), 1.7 * u, 2.3 * u, YEL, '#7a5608');
+  const cl = pen(PEN * 0.6); disc(cl.x, cl.y, 3.6 * u, '#6b747e', '#2b3138');
+  taper(cl, pen(PEN), 2.3 * u, 2.9 * u, YEL, '#7a5608');
+  const pe = pen(PEN), pa = Math.atan2(ax.y, ax.x) + Math.PI / 6;
+  const hex = (rr) => { c.beginPath(); for (let i = 0; i < 6; i++) c.lineTo(pe.x + Math.cos(pa + i * Math.PI / 3) * rr, pe.y + Math.sin(pa + i * Math.PI / 3) * rr); c.closePath(); };
+  hex(3.4 * u); c.fillStyle = '#F8B933'; c.fill(); c.lineWidth = 1; c.strokeStyle = '#7a5608'; c.stroke();
+  c.beginPath(); c.arc(pe.x, pe.y, 2.4 * u, 0, Math.PI * 2); c.fillStyle = '#ecd2a4'; c.fill();
+  c.beginPath(); c.arc(pe.x, pe.y, 0.95 * u, 0, Math.PI * 2); c.fillStyle = ink; c.fill(); c.strokeStyle = 'rgba(0,0,0,.35)'; c.stroke();
   // Gelenk und gerändelter Griff, fast genau von oben gesehen
   disc(top.x, top.y, 5.6 * u, '#eef1f4', '#7d8791');
   const kn = { x: top.x + side.x * 16 * u * TILT, y: top.y + side.y * 16 * u * TILT };
