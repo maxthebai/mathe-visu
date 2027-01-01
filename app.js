@@ -645,34 +645,76 @@ function trimAt(w) {
 const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
 
 /* ---------- Auswahl (Farbe/Stärke nachträglich ändern) ---------- */
-function selectAt(w) {
-  S.sel = hitIndex(w);
+function selectAt(w, i = hitIndex(w)) {
+  S.sel = i;
   if (S.sel >= 0) { hint('Ausgewählt: jetzt Farbe, Strichstärke oder Linienart antippen · Entf löscht', true); const o = S.objs[S.sel]; setDash(o.ds || 0, false); document.querySelectorAll('.sw').forEach((b) => b.classList.toggle('active', b.dataset.c === o.c)); }
   else hint(toolHints.select, true);
   draw();
 }
-/** Punkt per Auswahl verschieben: alles, was an dieser Stelle hängt (Streckenenden, Kreis-/Bogenmittelpunkte, Winkelpunkte), wandert mit */
+const same = (q, p) => dist(q, p) < 0.6;
+/** Alles außer Bögen, was an der Stelle p hängt: [Objekt, Feld] */
+function refsAt(p) {
+  const refs = [], keys = { pt: ['p'], seg: ['a', 'b'], circ: ['m'], ang: ['v', 'a', 'b'] };
+  for (const o of S.objs) for (const k of keys[o.t] || []) if (same(o[k], p)) refs.push([o, k]);
+  return refs;
+}
+/** Punkt per Auswahl verschieben: alles, was an dieser Stelle hängt, wandert mit (Streckenenden, Mittelpunkte, Winkelpunkte, Bogenenden).
+ *  Bogenende: der Mittelpunkt bleibt fest, Öffnungswinkel und Radius folgen. Bogenmittelpunkt: der ganze Bogen samt Endpunkten wandert mit. */
 function startPtMove(i, w) {
-  const p0 = { ...S.objs[i].p }, refs = [];
-  const at = (q) => dist(q, p0) < 0.6;
-  for (const o of S.objs) {
-    if (o.t === 'pt') { if (at(o.p)) refs.push([o, 'p']); }
-    else if (o.t === 'seg') { for (const k of ['a', 'b']) if (at(o[k])) refs.push([o, k]); }
-    else if (o.t === 'circ' || o.t === 'arc') { if (at(o.m)) refs.push([o, 'm']); }
-    else if (o.t === 'ang') { for (const k of ['v', 'a', 'b']) if (at(o[k])) refs.push([o, k]); }
+  const p0 = { ...S.objs[i].p }, arcs = S.objs.filter((o) => o.t === 'arc');
+  const ends = [];
+  for (const o of arcs) for (const t of [0, 1]) if (same(arcPt(o, t), p0)) {
+    const q = arcPt(o, 1 - t);   // das andere Ende rückt mit, wenn sich der Radius ändert – außer dort hängt noch ein Bogen, dann bleibt der Radius fest
+    ends.push({ o, t, r0: o.r, others: refsAt(q), locked: arcs.some((n) => n !== o && [n.m, arcPt(n, 0), arcPt(n, 1)].some((z) => same(z, q))) });
   }
-  selectAt(w);
-  act = { kind: 'ptmove', i, p0, w0: w, refs, cur: p0, moved: false, s0: toScreen(w) };
+  const a = { kind: 'ptmove', i, p0, w0: w, refs: refsAt(p0), ends, cur: p0, moved: false, s0: toScreen(w) };
+  if (arcs.some((o) => same(o.m, p0)) || ends.filter((e) => e.locked).length > 1) {   // Mittelpunkt, oder durch mehrere Bögen festgelegt: alles über Bögen Verbundene starr mitnehmen
+    const locs = [p0], group = new Set();
+    for (let n = 0; n < locs.length; n++) for (const o of arcs) {
+      const ps = [o.m, arcPt(o, 0), arcPt(o, 1)];
+      if (group.has(o) || !ps.some((z) => same(z, locs[n]))) continue;
+      group.add(o); for (const z of ps) if (!locs.some((l) => same(l, z))) locs.push({ ...z });
+    }
+    a.rigid = [...locs.flatMap(refsAt), ...[...group].map((o) => [o, 'm'])].map(([o, k]) => ({ o, k, q: { ...o[k] } })); a.locs = locs; a.ends = [];
+  }
+  selectAt(w, i); act = a;
+}
+/** Bogenende t auf die Richtung von p drehen (ohne Sprung über die Gegenseite) */
+function turnArcEnd(o, t, p) {
+  const d = normPi(Math.atan2(p.y - o.m.y, p.x - o.m.x) - (o.a0 + t * o.sw));
+  let sw = o.sw + (t ? d : -d), a1 = o.a0 + o.sw;
+  if (Math.abs(sw) > 2 * Math.PI) sw -= Math.sign(sw) * 2 * Math.PI;
+  if (Math.abs(sw) < Math.PI / 180) sw = (sw < 0 ? -1 : 1) * Math.PI / 180;
+  if (!t) o.a0 = a1 - sw;
+  o.sw = sw;
 }
 function movePt(w) {
   const a = act;
   if (!a.moved && Math.hypot(toScreen(w).x - a.s0.x, toScreen(w).y - a.s0.y) < 5) return;
   a.moved = true;
   let p = { x: a.p0.x + w.x - a.w0.x, y: a.p0.y + w.y - a.w0.y };
-  if (S.snap) { const np = nearestPoint(p, snapPx(), [a.p0, a.cur]); if (np) p = { ...np.p }; }
+  const skip = [a.p0, a.cur];
+  if (a.rigid) for (const l of a.locs) skip.push(l, { x: l.x + a.cur.x - a.p0.x, y: l.y + a.cur.y - a.p0.y });
+  for (const e of a.ends) skip.push(e.o.m, arcPt(e.o, 1 - e.t));
+  const np = S.snap ? nearestPoint(p, snapPx(), skip) : null;
+  if (np) p = { ...np.p };
+  const fix = a.ends.find((e) => e.locked), e = fix || (a.ends.length === 1 ? a.ends[0] : null);
+  if (e && (fix || !np)) {   // entlang des Bogens gezogen bleibt der Radius erhalten, sonst volle mm; Winkel in vollen Grad (wie beim Zeichnen)
+    const o = e.o, d = dist(o.m, p);
+    o.r = fix || Math.abs(d - e.r0) * S.view.k < 14 ? e.r0 : Math.max(1, Math.round(d));
+    const other = o.a0 + (1 - e.t) * o.sw; turnArcEnd(o, e.t, p);
+    if (!np) { o.sw = Math.round(o.sw * 180 / Math.PI) * Math.PI / 180; if (!e.t) o.a0 = other - o.sw; }
+    p = arcPt(o, e.t);
+  }
   a.cur = p;
-  for (const [o, k] of a.refs) o[k] = { x: p.x, y: p.y };
-  hint(`Punkt ${S.objs[a.i].label || ''} verschieben`); draw();
+  if (a.rigid) for (const { o, k, q } of a.rigid) o[k] = { x: q.x + p.x - a.p0.x, y: q.y + p.y - a.p0.y };
+  else for (const [o, k] of a.refs) o[k] = { x: p.x, y: p.y };
+  for (const n of a.ends) {
+    if (n !== e || np) { if (!n.locked) n.o.r = Math.max(1, dist(n.o.m, p)); turnArcEnd(n.o, n.t, p); }
+    const q = arcPt(n.o, 1 - n.t); for (const [o, k] of n.others) o[k] = { x: q.x, y: q.y };
+  }
+  const l = S.objs[a.i].label || '';
+  hint(e ? `Punkt ${l} · r = ${fmtCm(e.o.r)} · ${fmtDeg(Math.abs(e.o.sw) * 180 / Math.PI)}` : `Punkt ${l} verschieben`); draw();
 }
 
 /* ---------- Schnittpunkt-Werkzeug ---------- */
@@ -917,8 +959,8 @@ board.addEventListener('pointerdown', (e) => {
   if (tool === 'inter') { act = { kind: 'intertap', w }; return; }
   if (tool === 'lasso') { startLasso(sp, w); return; }
   if (tool === 'select') {
-    const i = hitIndex(w);
-    if (i >= 0 && S.objs[i].t === 'pt') { startPtMove(i, w); return; }   // Punkt antippen und ziehen = verschieben
+    const i = hitIndex(w, 16, (o) => o.t === 'pt');   // Punkte haben Vorrang vor den Linien und Bögen, auf denen sie liegen
+    if (i >= 0) { startPtMove(i, w); return; }   // Punkt antippen und ziehen = verschieben
     act = { kind: 'seltap', w }; return;
   }
   if (inGeo(w) && tool !== 'erase') {
