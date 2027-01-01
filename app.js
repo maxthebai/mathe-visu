@@ -14,6 +14,7 @@ const S = {
   tool: 'line', color: 'ink', thick: false, dash: 0, measure: true,
   bg: 'grid', bgV: 1, snap: true, labels: true, geoPdf: false, compass: true,   // bgV: Stand der Hintergrund-Vorgabe (1 = kariert)
   segEnds: true, arcEnds: true,     // Endpunkte von Strecken bzw. Bögen anzeigen
+  arcNames: false,                  // Endpunkte von Bögen beschriften (B1a, B1b)
   frame: null,                      // Druckbereich in Weltkoordinaten {x,y,w,h}
   sel: -1, copyTransparent: true,
   nid: 0,                           // Zähler für stabile Objekt-IDs (zählt nur hoch)
@@ -128,6 +129,15 @@ function hiddenPts() {
   }
   return h;
 }
+/** Bogenenden, deren Name laut Einstellung nicht angezeigt wird (das Kreuz bleibt) */
+function mutedPts() {
+  const m = new Set(); if (S.arcNames) return m;
+  for (const o of S.objs) if (o.t === 'pt' && o.def && o.label) {
+    if (/^B\d+[ab]$/.test(o.label)) { m.add(o); continue; }
+    const r = rolesAt(o.p); if (r.arc && !r.seg && !r.mid) m.add(o);
+  }
+  return m;
+}
 /** Sichtbare, noch namenlose Punkte benennen. Ausgeblendete bekommen keinen Namen, damit in A, B, C … keine Lücken entstehen */
 function nameVisible() {
   if (!S.labels || !S.objs.some((o) => o.def && !o.label)) return;
@@ -181,8 +191,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 function persistNow() {
   clearTimeout(persistT); persistT = 0;
   try {
-    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, compass, segEnds, arcEnds, bgV, frame, copyTransparent, nid, descDock, descOpen } = S;
-    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'grid' : bg, snap, labels, geoPdf, compass, segEnds, arcEnds, bgV, frame, copyTransparent, nid, descDock, descOpen }));
+    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, compass, segEnds, arcEnds, arcNames, bgV, frame, copyTransparent, nid, descDock, descOpen } = S;
+    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'grid' : bg, snap, labels, geoPdf, compass, segEnds, arcEnds, arcNames, bgV, frame, copyTransparent, nid, descDock, descOpen }));
   } catch (e) { }
 }
 function restore() {
@@ -208,7 +218,7 @@ function drawNow() {
   const paint = (c, pw, ph, pv) => render(c, pw, ph, pv, { geo: false, live: false, px: 1, bgFill: S.bg !== 'camera', sel: S.sel, lsel });
   // Ausgewähltes und gerade veränderte Objekte immer direkt zeichnen
   const direct = S.sel >= 0 || lsel || (act && ['ptmove', 'erase', 'lassoxf'].includes(act.kind));
-  if (!drawLayer(objLayer, direct ? null : [rev, S.objs.length, S.bg, S.measure, S.segEnds, S.arcEnds, size].join(), v, dpr, paint)) paint(ctx, w, h, v);
+  if (!drawLayer(objLayer, direct ? null : [rev, S.objs.length, S.bg, S.measure, S.segEnds, S.arcEnds, S.arcNames, size].join(), v, dpr, paint)) paint(ctx, w, h, v);
   if (live) drawLive(ctx, v, 1);
   if (S.geo.on) {
     const moving = act && (act.kind === 'geo' || act.kind === 'rot' || (act.kind === 'two' && act.geo));
@@ -256,9 +266,10 @@ function render(c, w, h, v, o) {
     if (S.bg === 'grid') drawGrid(c, w, h, v, px);
   }
   // Objekte
-  const hid = hiddenPts();
+  const hid = hiddenPts(), mute = mutedPts();
   S.objs.forEach((ob, i) => {
     if (ob.off || (hid.has(ob) && i !== o.sel)) return;
+    if (mute.has(ob)) ob = { ...ob, label: '' };
     if (i === o.sel || (o.lsel && o.lsel.has(i))) { c.save(); c.shadowColor = '#F8B933'; c.shadowBlur = 14 * px; drawObj(c, { ...ob, thick: true }, v, px); drawObj(c, { ...ob, thick: true }, v, px); c.restore(); }
     drawObj(c, ob, v, px);
   });
@@ -279,10 +290,11 @@ function drawGrid(c, w, h, v, px) {
 function label(c, text, x, y, color, px, size = 16, align = 'center') {
   c.font = `700 ${size * px}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
   c.textAlign = align; c.textBaseline = 'middle';
-  c.lineWidth = 4 * px; c.lineJoin = 'round';
+  c.lineWidth = (size > 12 ? 4 : 3) * px; c.lineJoin = 'round';
   c.strokeStyle = S.bg === 'board' ? 'rgba(31,43,37,.92)' : 'rgba(255,255,255,.92)';
   c.strokeText(text, x, y); c.fillStyle = color; c.fillText(text, x, y);
 }
+const TXT = 14;   // Schriftgröße der Namen und Maße in der Konstruktion (px)
 const lw = (ob, px) => (ob.thick ? 6 : 3) * px;
 /** Linienart: 0 durchgezogen, 1 gestrichelt, 2 gepunktet (alte Dateien ohne Angabe = durchgezogen) */
 function dashOf(ob, px) { const w = lw(ob, px); return ob.ds === 1 ? [w * 3.5, w * 2.2] : ob.ds === 2 ? [0.01, w * 2.2] : []; }
@@ -292,7 +304,7 @@ function drawSegLen(c, a, b, color, px, len) {
   const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
   let nx = -(b.y - a.y), ny = b.x - a.x; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
   if (ny > 0) { nx = -nx; ny = -ny; }
-  label(c, fmtCm(len), mx + nx * 16 * px, my + ny * 16 * px, color, px, 15);
+  label(c, fmtCm(len), mx + nx * 14 * px, my + ny * 14 * px, color, px, TXT);
 }
 
 function drawObj(c, ob, v, px) {
@@ -311,22 +323,22 @@ function drawObj(c, ob, v, px) {
   } else if (ob.t === 'pt') {
     const s = toScreen(ob.p, v), r = 6 * px;
     c.lineWidth = 3 * px; c.beginPath(); c.moveTo(s.x - r, s.y - r); c.lineTo(s.x + r, s.y + r); c.moveTo(s.x + r, s.y - r); c.lineTo(s.x - r, s.y + r); c.stroke();
-    if (ob.label) label(c, ob.label, s.x + 12 * px, s.y - 14 * px, col, px, 20, 'left');
+    if (ob.label) label(c, ob.label, s.x + 10 * px, s.y - 12 * px, col, px, TXT, 'left');
   } else if (ob.t === 'circ') {
     const m = toScreen(ob.m, v);
     c.lineWidth = lw(ob, px); c.beginPath(); c.arc(m.x, m.y, ob.r * v.k, 0, Math.PI * 2); c.stroke();
     c.beginPath(); c.arc(m.x, m.y, 2.5 * px, 0, Math.PI * 2); c.fill();
-    if (S.measure && !ob.live) label(c, 'r = ' + fmtCm(ob.r), m.x, m.y - 16 * px, col, px, 15);
+    if (S.measure && !ob.live) label(c, 'r = ' + fmtCm(ob.r), m.x, m.y + 20 * px, col, px, TXT);   // unter dem Mittelpunkt, der Name steht darüber
   } else if (ob.t === 'ang') {
     drawAngle(c, ob.v, ob.a, ob.b, col, v, px);
   } else if (ob.t === 'arc') {
     const m = toScreen(ob.m, v);
     c.lineWidth = lw(ob, px); c.beginPath(); c.arc(m.x, m.y, ob.r * v.k, ob.a0, ob.a0 + ob.sw, ob.sw < 0); c.stroke();
     c.beginPath(); c.arc(m.x, m.y, 2.5 * px, 0, Math.PI * 2); c.fill();
-    const mid = ob.a0 + ob.sw / 2, rr = ob.r * v.k;
-    if (ob.label) { const q = ob.a0 + ob.sw * 0.25; label(c, ob.label, m.x + Math.cos(q) * (rr - 20 * px), m.y + Math.sin(q) * (rr - 20 * px), col, px, 18); }   // Name innen und nicht in der Mitte: dort stehen die Maße und kreuzen sich Bögen meistens
+    const mid = ob.a0 + ob.sw * 0.75, rr = ob.r * v.k;   // Maße im hinteren Teil des Bogens, Name im vorderen: in der Mitte kreuzen sich Bögen meistens
+    if (ob.label) { const q = ob.a0 + ob.sw * 0.25; label(c, ob.label, m.x + Math.cos(q) * (rr - 16 * px), m.y + Math.sin(q) * (rr - 16 * px), col, px, TXT); }   // Name innen, Maße außen
     if (S.measure) {
-      label(c, fmtCm(ob.r) + ' · ' + fmtDeg(Math.abs(ob.sw) * 180 / Math.PI), m.x + Math.cos(mid) * (rr + 22 * px), m.y + Math.sin(mid) * (rr + 22 * px), col, px, 14);
+      label(c, fmtCm(ob.r) + ' · ' + fmtDeg(Math.abs(ob.sw) * 180 / Math.PI), m.x + Math.cos(mid) * (rr + 10 * px + Math.abs(Math.cos(mid)) * 38 * px), m.y + Math.sin(mid) * (rr + 15 * px), col, px, TXT);
     }
   }
   c.setLineDash([]);
@@ -351,7 +363,7 @@ function drawAngle(c, vw, aw, bw, col, v, px) {
   c.save(); c.setLineDash([5 * px, 5 * px]); c.lineWidth = 1.5 * px; c.globalAlpha = 0.6; c.beginPath();
   c.moveTo(vs.x, vs.y); c.lineTo(as.x, as.y); c.moveTo(vs.x, vs.y); c.lineTo(bs.x, bs.y); c.stroke(); c.restore();
   const mid = t1 + d / 2;
-  label(c, fmtDeg(val), vs.x + Math.cos(mid) * (r + 26 * px), vs.y + Math.sin(mid) * (r + 26 * px), col, px, 18);
+  label(c, fmtDeg(val), vs.x + Math.cos(mid) * (r + 21 * px), vs.y + Math.sin(mid) * (r + 21 * px), col, px, TXT);
 }
 
 function drawLive(c, v, px) {
@@ -1364,7 +1376,7 @@ function openFile(f) {
 /* ---------- Konstruktionsbeschreibung (Reihenfolge der Entstehung) ---------- */
 let hidCache = { key: '', set: null };
 function ptName(p) {
-  const key = [rev, S.segEnds, S.arcEnds].join(); if (hidCache.key !== key) hidCache = { key, set: hiddenPts() };
+  const key = [rev, S.segEnds, S.arcEnds, S.arcNames].join(); if (hidCache.key !== key) hidCache = { key, set: new Set([...hiddenPts(), ...mutedPts()]) };
   const o = S.objs.find((q) => q.t === 'pt' && q.label && !q.off && dist(q.p, p) < 0.6 && !hidCache.set.has(q)); return o ? o.label : null;
 }
 /** „der Kreisbögen um A und B“ / „von Strecke [AB] und Kreis um C“ */
@@ -1534,7 +1546,7 @@ $('btnMenu').onclick = () => { $('menu').hidden = !$('menu').hidden; };
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeMenu));
 $('optGeoPdf').onchange = (e) => { S.geoPdf = e.target.checked; persist(); };
 $('optCompass').onchange = (e) => { S.compass = e.target.checked; persist(); draw(); };
-for (const [id, key] of [['optSegEnds', 'segEnds'], ['optArcEnds', 'arcEnds']]) {
+for (const [id, key] of [['optSegEnds', 'segEnds'], ['optArcEnds', 'arcEnds'], ['optArcNames', 'arcNames']]) {
   $(id).onchange = (e) => { S[key] = e.target.checked; S.sel = -1; nameVisible(); rev++; hist[hidx] = snapshot(); persist(); renderDesc(); draw(); };
 }
 $('optSnap').onchange = (e) => { S.snap = e.target.checked; persist(); };
@@ -1595,7 +1607,7 @@ $('btnStart').addEventListener('click', () => {
 let FRESH = true; try { FRESH = !localStorage.getItem(KEY); } catch (e) { }
 try { restore(); } catch (e) { }
 setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thick); setDash(S.dash || 0, false); setMeasure(S.measure); setGeoOn(S.geo.on);
-$('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optCompass').checked = S.compass; $('optSegEnds').checked = S.segEnds; $('optArcEnds').checked = S.arcEnds; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
+$('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optCompass').checked = S.compass; $('optSegEnds').checked = S.segEnds; $('optArcEnds').checked = S.arcEnds; $('optArcNames').checked = S.arcNames; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
 setBg(S.bg === 'camera' ? 'grid' : S.bg);
 hist = [snapshot()]; hidx = 0; updUndo();
 $('hint').hidden = true; applyDock(false);
