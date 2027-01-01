@@ -294,7 +294,7 @@ function label(c, text, x, y, color, px, size = 16, align = 'center') {
   c.strokeStyle = S.bg === 'board' ? 'rgba(31,43,37,.92)' : 'rgba(255,255,255,.92)';
   c.strokeText(text, x, y); c.fillStyle = color; c.fillText(text, x, y);
 }
-const TXT = 10;   // Schriftgröße der Namen und Maße in der Konstruktion (px)
+const TXT = 14;   // Schriftgröße der Namen und Maße in der Konstruktion (px)
 const lw = (ob, px) => (ob.thick ? 6 : 3) * px;
 /** Linienart: 0 durchgezogen, 1 gestrichelt, 2 gepunktet (alte Dateien ohne Angabe = durchgezogen) */
 function dashOf(ob, px) { const w = lw(ob, px); return ob.ds === 1 ? [w * 3.5, w * 2.2] : ob.ds === 2 ? [0.01, w * 2.2] : []; }
@@ -304,7 +304,7 @@ function drawSegLen(c, a, b, color, px, len) {
   const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
   let nx = -(b.y - a.y), ny = b.x - a.x; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
   if (ny > 0) { nx = -nx; ny = -ny; }
-  label(c, fmtCm(len), mx + nx * 11 * px, my + ny * 11 * px, color, px, TXT);
+  label(c, fmtCm(len), mx + nx * 14 * px, my + ny * 14 * px, color, px, TXT);
 }
 
 function drawObj(c, ob, v, px) {
@@ -323,12 +323,12 @@ function drawObj(c, ob, v, px) {
   } else if (ob.t === 'pt') {
     const s = toScreen(ob.p, v), r = 6 * px;
     c.lineWidth = 3 * px; c.beginPath(); c.moveTo(s.x - r, s.y - r); c.lineTo(s.x + r, s.y + r); c.moveTo(s.x + r, s.y - r); c.lineTo(s.x - r, s.y + r); c.stroke();
-    if (ob.label) label(c, ob.label, s.x + 8 * px, s.y - 10 * px, col, px, TXT, 'left');
+    if (ob.label) label(c, ob.label, s.x + 10 * px, s.y - 12 * px, col, px, TXT, 'left');
   } else if (ob.t === 'circ') {
     const m = toScreen(ob.m, v);
     c.lineWidth = lw(ob, px); c.beginPath(); c.arc(m.x, m.y, ob.r * v.k, 0, Math.PI * 2); c.stroke();
     c.beginPath(); c.arc(m.x, m.y, 2.5 * px, 0, Math.PI * 2); c.fill();
-    if (S.measure && !ob.live) label(c, 'r = ' + fmtCm(ob.r), m.x, m.y + 17 * px, col, px, TXT);   // unter dem Mittelpunkt, der Name steht darüber
+    if (S.measure && !ob.live) label(c, 'r = ' + fmtCm(ob.r), m.x, m.y + 20 * px, col, px, TXT);   // unter dem Mittelpunkt, der Name steht darüber
   } else if (ob.t === 'ang') {
     drawAngle(c, ob.v, ob.a, ob.b, col, v, px);
   } else if (ob.t === 'arc') {
@@ -336,9 +336,9 @@ function drawObj(c, ob, v, px) {
     c.lineWidth = lw(ob, px); c.beginPath(); c.arc(m.x, m.y, ob.r * v.k, ob.a0, ob.a0 + ob.sw, ob.sw < 0); c.stroke();
     c.beginPath(); c.arc(m.x, m.y, 2.5 * px, 0, Math.PI * 2); c.fill();
     const mid = ob.a0 + ob.sw * 0.75, rr = ob.r * v.k;   // Maße im hinteren Teil des Bogens, Name im vorderen: in der Mitte kreuzen sich Bögen meistens
-    if (ob.label) { const q = ob.a0 + ob.sw * 0.25; label(c, ob.label, m.x + Math.cos(q) * (rr - 12 * px), m.y + Math.sin(q) * (rr - 12 * px), col, px, TXT); }   // Name innen, Maße außen
+    if (ob.label) { const q = ob.a0 + ob.sw * 0.25; label(c, ob.label, m.x + Math.cos(q) * (rr - 16 * px), m.y + Math.sin(q) * (rr - 16 * px), col, px, TXT); }   // Name innen, Maße außen
     if (S.measure) {
-      label(c, fmtCm(ob.r) + ' · ' + fmtDeg(Math.abs(ob.sw) * 180 / Math.PI), m.x + Math.cos(mid) * (rr + 8 * px + Math.abs(Math.cos(mid)) * 28 * px), m.y + Math.sin(mid) * (rr + 12 * px), col, px, TXT);
+      label(c, fmtCm(ob.r) + ' · ' + fmtDeg(Math.abs(ob.sw) * 180 / Math.PI), m.x + Math.cos(mid) * (rr + 10 * px + Math.abs(Math.cos(mid)) * 38 * px), m.y + Math.sin(mid) * (rr + 15 * px), col, px, TXT);
     }
   }
   c.setLineDash([]);
@@ -363,7 +363,7 @@ function drawAngle(c, vw, aw, bw, col, v, px) {
   c.save(); c.setLineDash([5 * px, 5 * px]); c.lineWidth = 1.5 * px; c.globalAlpha = 0.6; c.beginPath();
   c.moveTo(vs.x, vs.y); c.lineTo(as.x, as.y); c.moveTo(vs.x, vs.y); c.lineTo(bs.x, bs.y); c.stroke(); c.restore();
   const mid = t1 + d / 2;
-  label(c, fmtDeg(val), vs.x + Math.cos(mid) * (r + 15 * px), vs.y + Math.sin(mid) * (r + 15 * px), col, px, TXT);
+  label(c, fmtDeg(val), vs.x + Math.cos(mid) * (r + 21 * px), vs.y + Math.sin(mid) * (r + 21 * px), col, px, TXT);
 }
 
 function drawLive(c, v, px) {
