@@ -12,7 +12,7 @@ const S = {
   geo: { x: 0, y: 0, deg: 0, on: true },
   view: { k: 4, ox: 0, oy: 0 },     // Bildschirm = Welt * k + o
   tool: 'line', color: 'ink', thick: false, dash: 0, measure: true,
-  bg: 'white', snap: true, labels: true, geoPdf: false,
+  bg: 'white', snap: true, labels: true, geoPdf: false, compass: true,
   frame: null,                      // Druckbereich in Weltkoordinaten {x,y,w,h}
   sel: -1, copyTransparent: true,
   nid: 0,                           // Zähler für stabile Objekt-IDs (zählt nur hoch)
@@ -121,8 +121,8 @@ function updUndo() { $('btnUndo').disabled = hidx <= 0; $('btnRedo').disabled = 
 const KEY = 'mathevisu.v1';
 function persist() {
   try {
-    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, frame, copyTransparent, nid, descDock, descOpen } = S;
-    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, frame, copyTransparent, nid, descDock, descOpen }));
+    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, compass, frame, copyTransparent, nid, descDock, descOpen } = S;
+    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, compass, frame, copyTransparent, nid, descDock, descOpen }));
   } catch (e) { }
 }
 function restore() {
@@ -146,7 +146,7 @@ function drawNow() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera', sel: S.sel, lsel: lasso && S.tool === 'lasso' ? new Set(lasso.idx) : null });
   drawLasso(ctx);
-  if (live && (live.t === 'circ' || live.t === 'arc')) drawCompass(ctx, S.view);
+  if (live && (live.t === 'circ' || live.t === 'arc')) { if (S.compass) drawCompass(ctx, S.view); drawRadiusLabel(ctx, S.view); }
   if (live && live.snapAt) drawSnapRing(ctx, live.snapAt); else if (hoverSnap) drawSnapRing(ctx, hoverSnap);
   if (S.frame) drawFrame(ctx);
   const deg = norm360(Math.round(S.geo.deg));
@@ -472,12 +472,13 @@ function drawCompass(c, v) {
   c.lineWidth = 1; c.strokeStyle = 'rgba(255,255,255,.35)'; c.beginPath();
   for (let i = 0; i < 16; i++) { const t = i * Math.PI / 8; c.moveTo(kn.x + Math.cos(t) * 2.1 * u, kn.y + Math.sin(t) * 2.1 * u); c.lineTo(kn.x + Math.cos(t) * 2.7 * u, kn.y + Math.sin(t) * 2.7 * u); }
   c.stroke();
-  // Messwert außen neben der Stiftspitze, dort verdeckt ihn der Zirkel nicht
-  if (live.r >= 1) {
-    const dx = (e.x - m.x) / nr, dy = (e.y - m.y) / nr;
-    label(c, live.t === 'circ' || live.stage === 1 ? 'r = ' + fmtCm(live.r) : fmtDeg(Math.abs(live.sw) * 180 / Math.PI), e.x + dx * 62, e.y + dy * 32, colorOf(S.color), 1, 18);
-  }
   c.restore();
+}
+/** Messwert außen neben der Stiftspitze, dort verdeckt ihn der Zirkel nicht */
+function drawRadiusLabel(c, v) {
+  if (live.r < 1) return;
+  const m = toScreen(live.m, v), e = toScreen(live.t === 'circ' ? live.e : arcPt(live, 1), v), r = dist(m, e) || 1;
+  label(c, live.t === 'circ' || live.stage === 1 ? 'r = ' + fmtCm(live.r) : fmtDeg(Math.abs(live.sw) * 180 / Math.PI), e.x + (e.x - m.x) / r * 62, e.y + (e.y - m.y) / r * 32, colorOf(S.color), 1, 18);
 }
 
 /* ---------- Kreisbögen ---------- */
@@ -1321,6 +1322,7 @@ $('btnNew').onclick = () => { if (S.objs.length && !confirm('Die ganze Konstrukt
 $('btnMenu').onclick = () => { $('menu').hidden = !$('menu').hidden; };
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeMenu));
 $('optGeoPdf').onchange = (e) => { S.geoPdf = e.target.checked; persist(); };
+$('optCompass').onchange = (e) => { S.compass = e.target.checked; persist(); draw(); };
 $('optSnap').onchange = (e) => { S.snap = e.target.checked; persist(); };
 $('optLabels').onchange = (e) => { S.labels = e.target.checked; persist(); };
 $('optCopyTransp').onchange = (e) => { S.copyTransparent = e.target.checked; persist(); };
@@ -1379,7 +1381,7 @@ $('btnStart').addEventListener('click', () => {
 let FRESH = true; try { FRESH = !localStorage.getItem(KEY); } catch (e) { }
 try { restore(); } catch (e) { }
 setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thick); setDash(S.dash || 0, false); setMeasure(S.measure); setGeoOn(S.geo.on);
-$('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
+$('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optCompass').checked = S.compass; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
 setBg(S.bg === 'camera' ? 'white' : S.bg);
 hist = [JSON.stringify(S.objs)]; hidx = 0; updUndo();
 $('hint').hidden = true; applyDock(false);
