@@ -1,6 +1,6 @@
 :root{
   --yellow:#F8B933; --blue:#3786D4; --gray:#4E4E4E;
-  --ui:rgba(18,19,22,.94); --ui2:#23262b; --line:#33373e; --text:#f2f2f2; --muted:#a3a7ae;
+  --ui:rgba(18,19,22,.98); --ui2:#23262b; --line:#33373e; --text:#f2f2f2; --muted:#a3a7ae;
   --ink:#1a1a1a; --r:16px;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
@@ -49,7 +49,7 @@ button,select,input{font:inherit;color:inherit}
 .sep{width:1px;height:26px;background:var(--line);margin:0 2px}
 
 .toolbar{position:absolute;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:5;display:flex;align-items:center;gap:3px;
-  padding:7px 9px;background:var(--ui);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:22px;box-shadow:0 12px 40px rgba(0,0,0,.35);max-width:calc(100vw - 16px);overflow-x:auto;scrollbar-width:none}
+  padding:7px 9px;background:var(--ui);border:1px solid var(--line);border-radius:22px;box-shadow:0 12px 40px rgba(0,0,0,.35);max-width:calc(100vw - 16px);overflow-x:auto;scrollbar-width:none}
 .toolbar::-webkit-scrollbar{display:none}
 .toolbar [data-tool]{flex:none;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:58px;padding:7px 4px;border:0;border-radius:14px;background:transparent;cursor:pointer;font-size:12px;color:var(--muted)}
 .toolbar [data-tool] svg{width:26px;height:26px;fill:#fff}
