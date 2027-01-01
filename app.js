@@ -50,8 +50,7 @@ const colorOf = (c) => (c === 'ink' ? inkColor() : c);
 
 /* Fangpunkte: Punkte, Streckenenden, Kreismittelpunkte, Winkelscheitel */
 function snapCandidates() {
-  const out = [], pts = S.objs.filter((o) => o.t === 'pt');
-  const add = (p) => out.push({ p, pt: pts.find((q) => dist(q.p, p) < 0.6) });   // liegt dort ein benannter Punkt, wird er mitgeliefert (kein Doppelpunkt)
+  const out = [], add = (p) => out.push({ p });
   for (const o of S.objs) {
     if (o.t === 'pt') out.push({ p: o.p, pt: o });
     else if (o.t === 'seg') { add(o.a); add(o.b); }
@@ -65,6 +64,7 @@ const snapPx = () => (ptype === 'mouse' ? SNAP_PX : SNAP_PX_TOUCH);
 function nearestPoint(w, px = snapPx(), skip = null) {
   let best = null, bd = px / S.view.k;
   for (const c of snapCandidates()) { if (skip && skip.some((q) => dist(c.p, q) < 0.6)) continue; const d = dist(w, c.p); if (d < bd) { bd = d; best = c; } }
+  if (best && !best.pt) best.pt = S.objs.find((o) => o.t === 'pt' && dist(o.p, best.p) < 0.6);   // liegt dort ein benannter Punkt, wird er mitgeliefert (kein Doppelpunkt)
   return best;
 }
 function nearEdge(w, px = SNAP_PX) {
@@ -111,15 +111,27 @@ const byId = (id) => S.objs.find((q) => q.id === id) || null;
 
 /* ---------- Verlauf (Rückgängig) & Speichern ---------- */
 let hist = [], hidx = -1;
+let rev = 0;         // zählt bei jeder Änderung der Konstruktion hoch (macht die vorgezeichnete Ebene ungültig)
+/** Verlaufsschritt: ein JSON-Text je Objekt; unveränderte Objekte teilen sich den Text mit dem vorigen Schritt (spart viel Speicher) */
+function snapshot() { const old = new Map((hist[hidx] || []).map((t) => [t, t])); return S.objs.map((o) => { const t = JSON.stringify(o); return old.get(t) || t; }); }
+const fromSnapshot = (h) => JSON.parse('[' + h.join(',') + ']');
 function record() {
-  hist = hist.slice(0, hidx + 1); hist.push(JSON.stringify(S.objs)); if (hist.length > 200) hist.shift(); hidx = hist.length - 1;
+  const snap = snapshot(); rev++;
+  hist = hist.slice(0, hidx + 1); hist.push(snap); if (hist.length > 200) hist.shift(); hidx = hist.length - 1;
   updUndo(); persist(); renderDesc();
 }
-function undo() { S.sel = -1; clearLasso(); if (hidx > 0) { hidx--; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); renderDesc(); draw(); } }
-function redo() { S.sel = -1; clearLasso(); if (hidx < hist.length - 1) { hidx++; S.objs = JSON.parse(hist[hidx]); updUndo(); persist(); renderDesc(); draw(); } }
+function undo() { S.sel = -1; clearLasso(); if (hidx > 0) { hidx--; S.objs = fromSnapshot(hist[hidx]); rev++; updUndo(); persist(); renderDesc(); draw(); } }
+function redo() { S.sel = -1; clearLasso(); if (hidx < hist.length - 1) { hidx++; S.objs = fromSnapshot(hist[hidx]); rev++; updUndo(); persist(); renderDesc(); draw(); } }
 function updUndo() { $('btnUndo').disabled = hidx <= 0; $('btnRedo').disabled = hidx >= hist.length - 1; }
 const KEY = 'mathevisu.v1';
-function persist() {
+/** Speichern kurz aufschieben: Mausrad und Drehen rufen es sehr oft auf. Beim Verlassen der Seite wird sofort gespeichert */
+let persistT = 0;
+function persist() { if (!persistT) persistT = setTimeout(persistNow, 250); }
+function flushPersist() { if (persistT) persistNow(); }
+window.addEventListener('pagehide', flushPersist);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushPersist(); });
+function persistNow() {
+  clearTimeout(persistT); persistT = 0;
   try {
     const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, compass, frame, copyTransparent, nid, descDock, descOpen } = S;
     localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, compass, frame, copyTransparent, nid, descDock, descOpen }));
@@ -144,13 +156,47 @@ function draw() { if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; d
 function drawNow() {
   const dpr = board.width / Math.max(1, W());
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera', sel: S.sel, lsel: lasso && S.tool === 'lasso' ? new Set(lasso.idx) : null });
+  const w = W(), h = H(), v = S.view, lsel = lasso && S.tool === 'lasso' ? new Set(lasso.idx) : null, size = [v.k, w, h, dpr].join();
+  const paint = (c, pw, ph, pv) => render(c, pw, ph, pv, { geo: false, live: false, px: 1, bgFill: S.bg !== 'camera', sel: S.sel, lsel });
+  // Ausgewähltes und gerade veränderte Objekte immer direkt zeichnen
+  const direct = S.sel >= 0 || lsel || (act && ['ptmove', 'erase', 'lassoxf'].includes(act.kind));
+  if (!drawLayer(objLayer, direct ? null : [rev, S.objs.length, S.bg, S.measure, size].join(), v, dpr, paint)) paint(ctx, w, h, v);
+  if (live) drawLive(ctx, v, 1);
+  if (S.geo.on) {
+    const moving = act && (act.kind === 'geo' || act.kind === 'rot' || (act.kind === 'two' && act.geo));
+    const body = !moving && drawLayer(geoLayer, [S.geo.x, S.geo.y, S.geo.deg, logoImg.complete, size].join(), v, dpr, (c, pw, ph, pv) => {
+      const o = toScreen(S.geo, pv); c.clearRect(0, 0, pw, ph); c.save(); c.translate(o.x, o.y); c.rotate(rad()); c.scale(pv.k, pv.k); geoBody(c, pv.k, 1, 1); c.restore();
+    });
+    drawGeo(ctx, v, 1, true, body);
+  }
   drawLasso(ctx);
   if (live && (live.t === 'circ' || live.t === 'arc')) { if (S.compass) drawCompass(ctx, S.view); drawRadiusLabel(ctx, S.view); }
   if (live && live.snapAt) drawSnapRing(ctx, live.snapAt); else if (hoverSnap) drawSnapRing(ctx, hoverSnap);
   if (S.frame) drawFrame(ctx);
   const deg = norm360(Math.round(S.geo.deg));
   $('geoAngle').textContent = deg + '°';
+}
+
+/* Vorgezeichnete Ebenen: Konstruktion und Geodreieck liegen als fertige Bilder bereit, solange sie sich nicht ändern.
+ * So muss beim Zeichnen nur die Vorschau neu gemalt werden. Der Rand ringsum reicht, um die Ansicht ein Stück zu verschieben */
+const LAYER_PAD = 128;
+const objLayer = { key: null, cv: null }, geoLayer = { key: null, cv: null };
+/** Ebene einblenden. false = (noch) nicht verwendbar, dann direkt zeichnen: Angelegt wird sie erst, wenn zwei Bilder nacheinander gleich wären (also nicht beim Zoomen) */
+function drawLayer(L, key, v, dpr, paint) {
+  if (key === null || key !== L.key) { L.key = key; L.ok = false; return false; }
+  const P = LAYER_PAD;
+  if (!L.ok || Math.abs(v.ox - L.ox) > P || Math.abs(v.oy - L.oy) > P) {
+    const w = W() + 2 * P, h = H() + 2 * P, cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    if (!L.cv) L.cv = document.createElement('canvas');
+    if (L.cv.width !== cw || L.cv.height !== ch) { L.cv.width = cw; L.cv.height = ch; }
+    const c = L.cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    L.ox = v.ox; L.oy = v.oy; L.ok = true;
+    paint(c, w, h, { k: v.k, ox: v.ox + P, oy: v.oy + P });
+  }
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (L === objLayer) ctx.globalCompositeOperation = 'copy';   // ersetzt das alte Bild
+  ctx.drawImage(L.cv, Math.round((v.ox - L.ox - P) * dpr), Math.round((v.oy - L.oy - P) * dpr)); ctx.restore();
+  return true;
 }
 
 function render(c, w, h, v, o) {
@@ -307,19 +353,21 @@ function geoSpriteFor(k, dev) {
   geoBody(x, k, 1, dev);
   return (geoSprite = { k, dev, cv, x0, y0, w: cv.width / s, h: cv.height / s });
 }
-function drawGeo(c, v, px, interactive) {
+/** bodyDone: Körper liegt schon auf der Zeichenfläche (aus der vorgezeichneten Ebene) */
+function drawGeo(c, v, px, interactive, bodyDone = false) {
   const k = v.k, a = rad();
   const o = toScreen({ x: S.geo.x, y: S.geo.y }, v);
   c.save(); c.translate(o.x, o.y); c.rotate(a); c.scale(k, k);
   const u = px / k;   // 1 Bildschirm-Pixel in mm
   const moving = interactive && act && (act.kind === 'geo' || act.kind === 'rot' || (act.kind === 'two' && act.geo));
   const spr = moving ? geoSpriteFor(k, board.width / Math.max(1, W())) : null;
-  if (spr) c.drawImage(spr.cv, spr.x0, spr.y0, spr.w, spr.h); else geoBody(c, k, px, px);
+  if (bodyDone) { /* schon gezeichnet */ } else if (spr) c.drawImage(spr.cv, spr.x0, spr.y0, spr.w, spr.h); else geoBody(c, k, px, px);
   geoOverlay(c, v, px, interactive, k, a, u);
 }
 /** Körper mit Skalen (Zeichenfläche bereits in mm, Ursprung = Nullpunkt). sh: Skalierung für den Schatten */
 function geoBody(c, k, px, sh) {
   const u = px / k;
+  c.lineCap = 'butt'; c.lineJoin = 'miter';   // unabhängig davon, was vorher gezeichnet wurde
   c.beginPath(); c.moveTo(-HYP, 0); c.lineTo(HYP, 0); c.lineTo(0, -APEX); c.closePath();
   c.save(); c.shadowColor = 'rgba(0,0,0,.25)'; c.shadowBlur = 14 * sh; c.shadowOffsetY = 4 * sh;
   c.fillStyle = 'rgba(226,240,255,.62)'; c.fill(); c.restore();
@@ -395,6 +443,7 @@ function geoBody(c, k, px, sh) {
   c.restore();
 }
 function geoOverlay(c, v, px, interactive, k, a, u) {
+  c.lineCap = 'butt'; c.lineJoin = 'miter';
   // Nullpunkt
   c.lineWidth = 1.2 * u; c.strokeStyle = '#b3261e';
   c.beginPath(); c.arc(0, 0, 1.6, Math.PI, 2 * Math.PI); c.stroke();
@@ -901,7 +950,9 @@ board.addEventListener('pointermove', (e) => {
       act.moved = true;
       S.geo.x = act.g0.x + (sp.x - act.p0.x) / S.view.k; S.geo.y = act.g0.y + (sp.y - act.p0.y) / S.view.k; draw(); break;
     }
-    case 'pan': S.view.ox = act.o0.x + sp.x - act.p0.x; S.view.oy = act.o0.y + sp.y - act.p0.y; draw(); break;
+    case 'pan': { // auf ganze Gerätepixel runden, damit die vorgezeichneten Ebenen scharf bleiben
+      const q = window.devicePixelRatio || 1; S.view.ox = act.o0.x + Math.round((sp.x - act.p0.x) * q) / q; S.view.oy = act.o0.y + Math.round((sp.y - act.p0.y) * q) / q; draw(); break;
+    }
     case 'edge': moveEdgeLine(w); break;
     case 'line': { const s = snap(w); live.b = s.p; live.snapAt = s.pt || s.edge ? s.p : null; draw(); break; }
     case 'pen': { const last = live.pts[live.pts.length - 1]; if (dist(last, w) * S.view.k > 1.5) { live.pts.push(w); draw(); } break; }
@@ -949,7 +1000,7 @@ function endPtr(e) {
 board.addEventListener('pointerup', endPtr);
 board.addEventListener('contextmenu', (e) => e.preventDefault());
 board.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
-board.addEventListener('pointercancel', (e) => { if (act && act.kind === 'lassoxf') lasso.idx.forEach((i, j) => { S.objs[i] = act.orig[j]; }); live = null; act = null; rotating = false; ptrs.delete(e.pointerId); draw(); });
+board.addEventListener('pointercancel', (e) => { if (act && act.kind === 'lassoxf') lasso.idx.forEach((i, j) => { S.objs[i] = act.orig[j]; }); rev++; live = null; act = null; rotating = false; ptrs.delete(e.pointerId); draw(); });
 
 function hover(sp, type) {
   if (type !== 'mouse') return;
@@ -1392,9 +1443,9 @@ try { restore(); } catch (e) { }
 setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thick); setDash(S.dash || 0, false); setMeasure(S.measure); setGeoOn(S.geo.on);
 $('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optCompass').checked = S.compass; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
 setBg(S.bg === 'camera' ? 'white' : S.bg);
-hist = [JSON.stringify(S.objs)]; hidx = 0; updUndo();
+hist = [snapshot()]; hidx = 0; updUndo();
 $('hint').hidden = true; applyDock(false);
 if (!canFullscreen() || isInstalledApp()) $('btnFull').hidden = true;
 window.addEventListener('resize', () => { if (!app.hidden) { resize(); applyDock(); } });
-logoImg.onload = () => { geoSprite = null; if (!app.hidden) draw(); };
+logoImg.onload = () => { geoSprite = null; geoLayer.key = null; if (!app.hidden) draw(); };
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
