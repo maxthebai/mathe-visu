@@ -9,7 +9,7 @@ Web-App der Schülerfirma **Dispektrum** (Robert-Bosch-Gymnasium Langenau) für 
   - mit einem Finger verschieben, mit zwei Fingern oder dem Griff drehen
   - rastet bei ganzen Grad ein, bei 15°-Schritten stärker; Knöpfe für ±1° und ±15°
 - **Linie am Geodreieck**: am Rand entlangziehen – die Linie liegt exakt an, Länge auf ganze mm
-- **Linie frei** von Punkt zu Punkt, **Stift**, **Punkte** (automatisch A, B, C …), **Zirkel**
+- **Linie frei** von Punkt zu Punkt, **Stift**, **Punkte** (automatisch A, B, C …), **Zirkel** und **Kreisbogen** (beim Zeichnen ist ein Zirkel von oben zu sehen)
 - **Längenmessung** in cm an jeder Strecke, **Winkelmessung** über drei Punkte
 - Radierer, Rückgängig/Wiederholen, Farben, Strichstärke
 - Hintergrund: weiß, kariert, Tafel oder **Kamerabild** (z. B. Arbeitsblatt auf dem VisuTable)

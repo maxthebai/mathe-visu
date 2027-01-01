@@ -12,7 +12,7 @@ const S = {
   geo: { x: 0, y: 0, deg: 0, on: true },
   view: { k: 4, ox: 0, oy: 0 },     // Bildschirm = Welt * k + o
   tool: 'line', color: 'ink', thick: false, dash: 0, measure: true,
-  bg: 'white', snap: true, labels: true, geoPdf: false,
+  bg: 'white', snap: true, labels: true, geoPdf: false, compass: true,
   frame: null,                      // Druckbereich in Weltkoordinaten {x,y,w,h}
   sel: -1, copyTransparent: true,
   nid: 0,                           // Zähler für stabile Objekt-IDs (zählt nur hoch)
@@ -121,8 +121,8 @@ function updUndo() { $('btnUndo').disabled = hidx <= 0; $('btnRedo').disabled = 
 const KEY = 'mathevisu.v1';
 function persist() {
   try {
-    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, frame, copyTransparent, nid, descDock, descOpen } = S;
-    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, frame, copyTransparent, nid, descDock, descOpen }));
+    const { objs, geo, tool, color, thick, dash, measure, bg, snap, labels, geoPdf, compass, frame, copyTransparent, nid, descDock, descOpen } = S;
+    localStorage.setItem(KEY, JSON.stringify({ objs, geo, tool, color, thick, dash, measure, bg: bg === 'camera' ? 'white' : bg, snap, labels, geoPdf, compass, frame, copyTransparent, nid, descDock, descOpen }));
   } catch (e) { }
 }
 function restore() {
@@ -146,7 +146,8 @@ function drawNow() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   render(ctx, W(), H(), S.view, { geo: S.geo.on, live: true, px: 1, bgFill: S.bg !== 'camera', sel: S.sel, lsel: lasso && S.tool === 'lasso' ? new Set(lasso.idx) : null });
   drawLasso(ctx);
-  if (hoverSnap && !(live && live.snapAt)) drawSnapRing(ctx, hoverSnap);
+  if (live && (live.t === 'circ' || live.t === 'arc')) { if (S.compass) drawCompass(ctx, S.view); drawRadiusLabel(ctx, S.view); }
+  if (live && live.snapAt) drawSnapRing(ctx, live.snapAt); else if (hoverSnap) drawSnapRing(ctx, hoverSnap);
   if (S.frame) drawFrame(ctx);
   const deg = norm360(Math.round(S.geo.deg));
   $('geoAngle').textContent = deg + '°';
@@ -219,7 +220,7 @@ function drawObj(c, ob, v, px) {
     const m = toScreen(ob.m, v);
     c.lineWidth = lw(ob, px); c.beginPath(); c.arc(m.x, m.y, ob.r * v.k, 0, Math.PI * 2); c.stroke();
     c.beginPath(); c.arc(m.x, m.y, 2.5 * px, 0, Math.PI * 2); c.fill();
-    if (S.measure) label(c, 'r = ' + fmtCm(ob.r), m.x, m.y - 16 * px, col, px, 15);
+    if (S.measure && !ob.live) label(c, 'r = ' + fmtCm(ob.r), m.x, m.y - 16 * px, col, px, 15);
   } else if (ob.t === 'ang') {
     drawAngle(c, ob.v, ob.a, ob.b, col, v, px);
   } else if (ob.t === 'arc') {
@@ -260,7 +261,7 @@ function drawLive(c, v, px) {
   if (live.t === 'lasso') return;   // wird in drawLasso gezeichnet
   const col = colorOf(S.color);
   c.strokeStyle = col; c.fillStyle = col; c.lineCap = 'round';
-  if (live.t === 'seg' || live.t === 'path' || live.t === 'circ') drawObj(c, { ...live, c: S.color, thick: S.thick, ds: S.dash }, v, px);
+  if (live.t === 'seg' || live.t === 'path' || live.t === 'circ') drawObj(c, { ...live, live: true, c: S.color, thick: S.thick, ds: S.dash }, v, px);
   if (live.t === 'seg') { const b = toScreen(live.b, v); label(c, fmtCm(dist(live.a, live.b)), b.x + 18, b.y - 22, col, px, 18, 'left'); }
   if (live.t === 'circ') { const m = toScreen(live.m, v); c.save(); c.setLineDash([6, 6]); c.lineWidth = 2; c.beginPath(); c.moveTo(m.x, m.y); const e = toScreen(live.e, v); c.lineTo(e.x, e.y); c.stroke(); c.restore(); }
   if (live.t === 'arc') {
@@ -269,14 +270,12 @@ function drawLive(c, v, px) {
     if (live.stage === 2) drawObj(c, { t: 'arc', m: live.m, r: live.r, a0: live.a0, sw: live.sw, c: S.color, thick: S.thick, ds: S.dash }, v, px);
     const e = toScreen(arcPt(live, 1), v);
     c.save(); c.setLineDash([6, 6]); c.lineWidth = 2; c.beginPath(); c.moveTo(m.x, m.y); c.lineTo(e.x, e.y); c.stroke(); c.restore();
-    label(c, live.stage === 1 ? 'r = ' + fmtCm(live.r) : fmtDeg(Math.abs(live.sw) * 180 / Math.PI), e.x + 18, e.y - 20, col, px, 18, 'left');
   }
   if (live.t === 'framedraw') { /* wird in drawFrame gezeichnet */ }
   if (live.t === 'angpick') {
     live.pts.forEach((p) => { const s = toScreen(p, v); c.beginPath(); c.arc(s.x, s.y, 7, 0, Math.PI * 2); c.fillStyle = '#F8B933'; c.fill(); });
     if (live.pts.length >= 2) { const a = toScreen(live.pts[0], v), b = toScreen(live.pts[1], v); c.strokeStyle = '#F8B933'; c.lineWidth = 2; c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); }
   }
-  if (live.snapAt) drawSnapRing(c, live.snapAt);
 }
 /** Fangpunkt sichtbar machen: gelber Ring mit dunklem Rand, daneben der Name des Punkts */
 let hoverSnap = null;
@@ -424,6 +423,71 @@ function geoOverlay(c, v, px, interactive, k, a, u) {
     const h = toScreen(handlePos(), v);
     label(c, norm360(Math.round(S.geo.deg)) + '°', h.x, h.y - 46, '#b3261e', px, 26);
   }
+}
+
+/* ---------- Zirkel (Ansicht von oben) ---------- */
+const LEG = 110;             // Schenkellänge (mm)
+const TILT = 0.2;            // Blick fast senkrecht von oben: das Gelenk erscheint leicht neben der Linie Nadel–Stift
+const PEN = 11;              // so weit (mm) erscheint das hintere Stiftende neben der Spitze
+/** Zirkel zur laufenden Konstruktion: Nadel im Mittelpunkt, Stiftspitze auf dem Kreis, Gelenk und Griff darüber.
+ *  Maßstäblich wie das Geodreieck, bei starkem Zoom aber begrenzt, damit er die Zeichnung nicht verdeckt */
+function drawCompass(c, v) {
+  const m = toScreen(live.m, v), e = toScreen(live.t === 'circ' ? live.e : arcPt(live, 1), v);
+  const u = Math.max(2, Math.min(6, v.k)), r = Math.hypot(e.x - m.x, e.y - m.y);
+  const L = Math.max(LEG * u, r * 0.56), h = Math.sqrt(L * L - r * r / 4);   // sehr große Radien: Schenkel werden verlängert
+  const mid = lerp(m, e, 0.5), nr = r || 1;
+  const side = r < 0.5 ? { x: 0, y: -1 } : { x: (e.y - m.y) / nr, y: -(e.x - m.x) / nr };   // Versatz quer zur Öffnung: dreht sich mit, die Stiftspitze bleibt immer sichtbar
+  const top = { x: mid.x + side.x * h * TILT, y: mid.y + side.y * h * TILT };
+  const line = (a, b, w, col) => { c.lineWidth = w; c.strokeStyle = col; c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); };
+  /** Schenkelstück, das zum Gelenk hin breiter wird; Licht von links oben */
+  const taper = (a, b, wa, wb, fill, edge) => {
+    const d = dist(a, b); if (d < 0.5) return; const nx = -(b.y - a.y) / d, ny = (b.x - a.x) / d;
+    c.beginPath(); c.moveTo(a.x + nx * wa, a.y + ny * wa); c.lineTo(b.x + nx * wb, b.y + ny * wb); c.lineTo(b.x - nx * wb, b.y - ny * wb); c.lineTo(a.x - nx * wa, a.y - ny * wa); c.closePath();
+    let f = fill;
+    if (Array.isArray(fill)) { f = c.createLinearGradient(a.x + nx * wb, a.y + ny * wb, a.x - nx * wb, a.y - ny * wb); fill.forEach((q, i) => f.addColorStop(i / (fill.length - 1), q)); }
+    c.fillStyle = f; c.fill(); c.lineWidth = 1; c.strokeStyle = edge; c.stroke();
+  };
+  const disc = (x, y, rr, a, b) => {
+    const g = c.createRadialGradient(x - rr * 0.35, y - rr * 0.4, rr * 0.1, x, y, rr); g.addColorStop(0, a); g.addColorStop(1, b);
+    c.beginPath(); c.arc(x, y, rr, 0, Math.PI * 2); c.fillStyle = g; c.fill(); c.lineWidth = 1; c.strokeStyle = '#2b3138'; c.stroke();
+  };
+  const STEEL = ['#8b949e', '#f3f5f7', '#a9b1ba', '#6f7882'], EDGE = '#3d454e';
+  c.save(); c.setLineDash([]); c.lineCap = 'round'; c.lineJoin = 'round';
+  // Schatten auf dem Blatt: an den Spitzen anliegend, zum Gelenk hin weiter entfernt
+  const sh = { x: mid.x + h * 0.1, y: mid.y + h * 0.05 }, SH = 'rgba(0,0,0,.10)';
+  c.lineWidth = 4 * u; c.strokeStyle = SH; c.beginPath(); c.moveTo(m.x, m.y); c.lineTo(sh.x, sh.y); c.lineTo(e.x, e.y); c.stroke();
+  // Nadelschenkel
+  line(m, lerp(m, top, 0.16), Math.max(1.6, 0.7 * u), '#4a525b');
+  taper(lerp(m, top, 0.12), top, 1.1 * u, 2.6 * u, STEEL, EDGE);
+  // Stiftschenkel; der Bleistift steht steil in der Klemme: von oben sieht man vor allem sein hinteres Ende, der Schaft ist stark verkürzt
+  const dl = dist(e, top) || 1, ax = { x: (top.x - e.x) / dl, y: (top.y - e.y) / dl }, pen = (d) => ({ x: e.x + ax.x * d * u, y: e.y + ax.y * d * u });
+  const YEL = ['#c98a0a', '#F8B933', '#ffdc8a', '#d9980f'], ink = colorOf(S.color);
+  taper(pen(PEN * 0.6), top, 1.5 * u, 2.6 * u, STEEL, EDGE);
+  taper(e, pen(PEN * 0.3), 0.3 * u, 1.7 * u, '#ecd2a4', '#7a5608');
+  taper(e, pen(PEN * 0.11), 0.3 * u, 0.8 * u, ink, ink);
+  taper(pen(PEN * 0.3), pen(PEN * 0.6), 1.7 * u, 2.3 * u, YEL, '#7a5608');
+  const cl = pen(PEN * 0.6); disc(cl.x, cl.y, 3.6 * u, '#6b747e', '#2b3138');
+  taper(cl, pen(PEN), 2.3 * u, 2.9 * u, YEL, '#7a5608');
+  const pe = pen(PEN), pa = Math.atan2(ax.y, ax.x) + Math.PI / 6;
+  const hex = (rr) => { c.beginPath(); for (let i = 0; i < 6; i++) c.lineTo(pe.x + Math.cos(pa + i * Math.PI / 3) * rr, pe.y + Math.sin(pa + i * Math.PI / 3) * rr); c.closePath(); };
+  hex(3.4 * u); c.fillStyle = '#F8B933'; c.fill(); c.lineWidth = 1; c.strokeStyle = '#7a5608'; c.stroke();
+  c.beginPath(); c.arc(pe.x, pe.y, 2.4 * u, 0, Math.PI * 2); c.fillStyle = '#ecd2a4'; c.fill();
+  c.beginPath(); c.arc(pe.x, pe.y, 0.95 * u, 0, Math.PI * 2); c.fillStyle = ink; c.fill(); c.strokeStyle = 'rgba(0,0,0,.35)'; c.stroke();
+  // Gelenk und gerändelter Griff, fast genau von oben gesehen
+  disc(top.x, top.y, 5.6 * u, '#eef1f4', '#7d8791');
+  const kn = { x: top.x + side.x * 16 * u * TILT, y: top.y + side.y * 16 * u * TILT };
+  line(top, kn, 5 * u, '#2b3138');
+  disc(kn.x, kn.y, 2.8 * u, '#79838d', '#23282e');
+  c.lineWidth = 1; c.strokeStyle = 'rgba(255,255,255,.35)'; c.beginPath();
+  for (let i = 0; i < 16; i++) { const t = i * Math.PI / 8; c.moveTo(kn.x + Math.cos(t) * 2.1 * u, kn.y + Math.sin(t) * 2.1 * u); c.lineTo(kn.x + Math.cos(t) * 2.7 * u, kn.y + Math.sin(t) * 2.7 * u); }
+  c.stroke();
+  c.restore();
+}
+/** Messwert außen neben der Stiftspitze, dort verdeckt ihn der Zirkel nicht */
+function drawRadiusLabel(c, v) {
+  if (live.r < 1) return;
+  const m = toScreen(live.m, v), e = toScreen(live.t === 'circ' ? live.e : arcPt(live, 1), v), r = dist(m, e) || 1;
+  label(c, live.t === 'circ' || live.stage === 1 ? 'r = ' + fmtCm(live.r) : fmtDeg(Math.abs(live.sw) * 180 / Math.PI), e.x + (e.x - m.x) / r * 62, e.y + (e.y - m.y) / r * 32, colorOf(S.color), 1, 18);
 }
 
 /* ---------- Kreisbögen ---------- */
@@ -1267,6 +1331,7 @@ $('btnNew').onclick = () => { if (S.objs.length && !confirm('Die ganze Konstrukt
 $('btnMenu').onclick = () => { $('menu').hidden = !$('menu').hidden; };
 document.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeMenu));
 $('optGeoPdf').onchange = (e) => { S.geoPdf = e.target.checked; persist(); };
+$('optCompass').onchange = (e) => { S.compass = e.target.checked; persist(); draw(); };
 $('optSnap').onchange = (e) => { S.snap = e.target.checked; persist(); };
 $('optLabels').onchange = (e) => { S.labels = e.target.checked; persist(); };
 $('optCopyTransp').onchange = (e) => { S.copyTransparent = e.target.checked; persist(); };
@@ -1325,7 +1390,7 @@ $('btnStart').addEventListener('click', () => {
 let FRESH = true; try { FRESH = !localStorage.getItem(KEY); } catch (e) { }
 try { restore(); } catch (e) { }
 setTool(S.tool === 'angle' ? 'line' : S.tool); setColor(S.color); setThick(S.thick); setDash(S.dash || 0, false); setMeasure(S.measure); setGeoOn(S.geo.on);
-$('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
+$('optGeoPdf').checked = S.geoPdf; $('optCopyTransp').checked = S.copyTransparent; $('optCompass').checked = S.compass; $('optSnap').checked = S.snap; $('optLabels').checked = S.labels;
 setBg(S.bg === 'camera' ? 'white' : S.bg);
 hist = [JSON.stringify(S.objs)]; hidx = 0; updUndo();
 $('hint').hidden = true; applyDock(false);
