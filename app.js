@@ -337,7 +337,7 @@ function drawObj(c, ob, v, px) {
     c.beginPath(); c.arc(m.x, m.y, 2.5 * px, 0, Math.PI * 2); c.fill();
     const mid = ob.a0 + ob.sw * 0.75, rr = ob.r * v.k;   // Maße im hinteren Teil des Bogens, Name im vorderen: in der Mitte kreuzen sich Bögen meistens
     if (ob.label) { const q = ob.a0 + ob.sw * 0.25; label(c, ob.label, m.x + Math.cos(q) * (rr - 16 * px), m.y + Math.sin(q) * (rr - 16 * px), col, px, TXT); }   // Name innen, Maße außen
-    if (S.measure) {
+    if (S.measure && !ob.live) {
       label(c, fmtCm(ob.r) + ' · ' + fmtDeg(Math.abs(ob.sw) * 180 / Math.PI), m.x + Math.cos(mid) * (rr + 10 * px + Math.abs(Math.cos(mid)) * 38 * px), m.y + Math.sin(mid) * (rr + 15 * px), col, px, TXT);
     }
   }
@@ -376,8 +376,8 @@ function drawLive(c, v, px) {
   if (live.t === 'arc') {
     const m = toScreen(live.m, v);
     c.save(); c.setLineDash([6, 6]); c.lineWidth = 1.5; c.globalAlpha = 0.5; c.beginPath(); c.arc(m.x, m.y, live.r * v.k, 0, Math.PI * 2); c.stroke(); c.restore();
-    if (live.stage === 2) drawObj(c, { t: 'arc', m: live.m, r: live.r, a0: live.a0, sw: live.sw, c: S.color, thick: S.thick, ds: S.dash }, v, px);
-    const e = toScreen(arcPt(live, 1), v);
+    if (live.stage === 2) drawObj(c, { t: 'arc', live: true, m: live.m, r: live.r, a0: live.a0, sw: live.sw, c: S.color, thick: S.thick, ds: S.dash }, v, px);
+    const e = toScreen(tipPt(), v);
     c.save(); c.setLineDash([6, 6]); c.lineWidth = 2; c.beginPath(); c.moveTo(m.x, m.y); c.lineTo(e.x, e.y); c.stroke(); c.restore();
   }
   if (live.t === 'framedraw') { /* wird in drawFrame gezeichnet */ }
@@ -544,7 +544,7 @@ const PEN = 11;              // so weit (mm) erscheint das hintere Stiftende neb
 /** Zirkel zur laufenden Konstruktion: Nadel im Mittelpunkt, Stiftspitze auf dem Kreis, Gelenk und Griff darüber.
  *  Maßstäblich wie das Geodreieck, bei starkem Zoom aber begrenzt, damit er die Zeichnung nicht verdeckt */
 function drawCompass(c, v) {
-  const m = toScreen(live.m, v), e = toScreen(live.t === 'circ' ? live.e : arcPt(live, 1), v);
+  const m = toScreen(live.m, v), e = toScreen(tipPt(), v);
   const u = Math.max(2, Math.min(6, v.k)), r = Math.hypot(e.x - m.x, e.y - m.y);
   const L = Math.max(LEG * u, r * 0.56), h = Math.sqrt(L * L - r * r / 4);   // sehr große Radien: Schenkel werden verlängert
   const mid = lerp(m, e, 0.5), nr = r || 1;
@@ -598,7 +598,7 @@ function drawCompass(c, v) {
 /** Messwert außen neben der Stiftspitze, dort verdeckt ihn der Zirkel nicht */
 function drawRadiusLabel(c, v) {
   if (live.r < 1) return;
-  const m = toScreen(live.m, v), e = toScreen(live.t === 'circ' ? live.e : arcPt(live, 1), v), r = dist(m, e) || 1;
+  const m = toScreen(live.m, v), e = toScreen(tipPt(), v), r = dist(m, e) || 1;
   label(c, live.t === 'circ' || live.stage === 1 ? 'r = ' + fmtCm(live.r) : fmtDeg(Math.abs(live.sw) * 180 / Math.PI), e.x + (e.x - m.x) / r * 62, e.y + (e.y - m.y) / r * 32, colorOf(S.color), 1, 18);
 }
 
@@ -617,25 +617,38 @@ function moveArcRadius(w) {
   const d = dist(live.m, tgt) || 1; live.r = np ? d : Math.round(d); live.a0 = Math.atan2(tgt.y - live.m.y, tgt.x - live.m.x);
   live.snapAt = np ? np.p : null; draw();
 }
+/** Stiftspitze des Zirkels: beim Aufziehen eines Bogens dort, wo die Hand gerade ist – nicht unbedingt an einem Bogenende */
+function tipPt() {
+  if (live.t === 'circ') return live.e;
+  return live.pen === undefined ? arcPt(live, 1) : arcPt({ ...live, a0: live.pen, sw: 0 }, 0);
+}
 function arcSweepStart(w) {
   if (live.hovered) return;                 // mit der Maus schon aufgezogen: Klick beendet
   const a = Math.atan2(w.y - live.m.y, w.x - live.m.x);
-  live.raw = normPi(a - live.a0); live.prev = a; arcSnapSweep(w); draw();
+  live.raw = normPi(a - live.th0); live.prev = a; arcSnapSweep(w); draw();
 }
 function arcSweepMove(w, fromHover) {
   const a = Math.atan2(w.y - live.m.y, w.x - live.m.x);
-  if (live.raw === undefined) { live.raw = 0; live.prev = live.a0; }
-  live.raw = Math.max(-2 * Math.PI, Math.min(2 * Math.PI, live.raw + normPi(a - live.prev))); live.prev = a;
+  if (live.raw === undefined) { live.raw = 0; live.prev = live.th0; }
+  live.raw += normPi(a - live.prev); live.prev = a;
   if (fromHover !== false) live.hovered = live.hovered || fromHover === true;
   arcSnapSweep(w); draw();
 }
+/** Wie beim echten Zirkel: hin- und herfahren verlängert den Bogen nach beiden Seiten, er reicht immer zwischen den äußersten erreichten Stellen.
+ *  Winkel zählen ab dem aufgespannten Punkt (th0); lo/hi: äußerste Stellen */
 function arcSnapSweep(w) {
-  const np = nearestPoint(w);
-  if (np && Math.abs(dist(np.p, live.m) - live.r) * S.view.k < 8) { // Endpunkt genau auf vorhandenen Punkt
-    const target = Math.atan2(np.p.y - live.m.y, np.p.x - live.m.x);
-    const base = normPi(target - live.a0); const cands = [base, base + 2 * Math.PI, base - 2 * Math.PI];
-    live.sw = cands.reduce((b, c) => (Math.abs(c - live.raw) < Math.abs(b - live.raw) ? c : b)); live.snapAt = np.p;
-  } else { live.sw = Math.round(live.raw * 180 / Math.PI) * Math.PI / 180; live.snapAt = null; }
+  const np = nearestPoint(w), L = live, R = L.r * S.view.k, full = 2 * Math.PI; let pen;
+  if (np && Math.abs(dist(np.p, L.m) - L.r) * S.view.k < 8) { // genau auf vorhandenen Punkt
+    const base = Math.atan2(np.p.y - L.m.y, np.p.x - L.m.x) - L.th0;
+    pen = base + full * Math.round((L.raw - base) / full); L.snapAt = np.p;
+  } else { pen = Math.round(L.raw * 180 / Math.PI) * Math.PI / 180; L.snapAt = null; }
+  L.pen = L.th0 + pen;
+  if (!L.away) { L.lo = L.hi = 0; L.away = Math.abs(L.raw) * R > 24; }   // kleines Zittern am Startpunkt zählt noch nicht
+  L.lo = Math.min(L.lo, pen); L.hi = Math.max(L.hi, pen);
+  let { lo, hi } = L; const tol = (L.snapAt ? 24 : 12) / R;   // knapp zu weit gefahren: ein kleines Stück zurück korrigiert das Ende
+  if (pen > 0 && hi - pen <= tol) hi = pen; else if (pen < 0 && pen - lo <= tol) lo = pen;
+  if (L.hi - L.lo >= full - 1e-6) { L.a0 = L.th0; L.sw = full; }
+  else if (hi >= -lo) { L.a0 = L.th0 + lo; L.sw = hi - lo; } else { L.a0 = L.th0 + hi; L.sw = lo - hi; }
 }
 function finishArc() {
   const { m, r, a0, sw } = live; live = null; $('hint').hidden = true;
@@ -1142,7 +1155,7 @@ function endPtr(e) {
     case 'erase': if (a.changed) record(); break;
     case 'tap': tapAction(a.tool, a.w); break;
     case 'arc1':
-      if (live && live.r >= 1) { live.stage = 2; live.sw = 0; live.prev = live.a0; hint('Jetzt den Bogen aufziehen – mit der Maus bewegen und klicken, am Tablet ziehen', true); }
+      if (live && live.r >= 1) { live.stage = 2; live.sw = 0; live.th0 = live.prev = live.a0; hint('Jetzt den Bogen aufziehen, auch hin und her – mit der Maus bewegen und klicken, am Tablet ziehen', true); }
       else live = null;
       draw(); break;
     case 'arc2': if (a.kind === 'arc2' && live && Math.abs(live.sw) > 0.01) finishArc(); break;
@@ -1485,7 +1498,7 @@ const toolHints = {
   point: 'Tippen setzt einen Punkt – rastet an Linien, Punkten und der mm-Skala ein',
   circle: 'Mittelpunkt antippen und auf den Radius ziehen',
   erase: 'Über Linien, Punkte oder Kreise wischen, um sie zu löschen',
-  arc: 'Mittelpunkt antippen und zum Startpunkt ziehen, dann den Bogen aufziehen',
+  arc: 'Mittelpunkt antippen und zum Startpunkt ziehen, dann den Bogen aufziehen (hin und her verlängert ihn nach beiden Seiten)',
   trim: 'Auf ein Linien- oder Bogenstück tippen – es wird bis zum nächsten Schnittpunkt weggeschnitten',
   select: 'Objekt antippen, dann Farbe, Strichstärke oder Linienart wählen · Punkte lassen sich ziehen (verschieben) · Entf löscht',
   inter: 'Zwei Linien, Kreise oder Bögen nacheinander antippen – der Schnittpunkt S1, S2 … wird angelegt',
